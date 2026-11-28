@@ -617,7 +617,7 @@ export async function runCLI(args: string[]) {
             ? {
                 LABS_INSPECT: '1',
                 LABS_INSPECT_BYTECODE: bytecode ? '1' : '0',
-                LABS_INSPECT_LAYOUTS: benchArgs.includes('--layouts') ? '1' : '0',
+                LABS_INSPECT_LAYOUTS: benchArgs.includes('--show-properties') ? '1' : '0',
               }
             : {}),
           ...(benchFilter ? { LABS_GREP_NAME: benchFilter } : {}),

@@ -6,7 +6,7 @@ are small geometry routines written locally in `geometry.ts` with no dependencie
 ```sh
 pnpm inspect                     # open the report
 pnpm inspect --filter "shapes"   # only the benches of one group, or one bench by name
-pnpm inspect --layouts           # show constructor and property names for each shape
+pnpm inspect --show-properties   # show constructor and property names for each shape
 pnpm inspect --bytecode          # also list the bytecode of each workload
 pnpm inspect --json              # the same report as JSON on stdout
 ```
@@ -36,7 +36,7 @@ pnpm inspect --json              # the same report as JSON on stdout
 - **mixed shapes** reads `x` from three kinds of point and calls `sides` on five kinds of
   shape. The report lists both accesses under `polymorphic`. The first stays polymorphic,
   and the second is megamorphic because V8 stops tracking shapes after four. Run
-  `pnpm inspect --filter "mixed shapes" --layouts` to see the layouts shown below.
+  `pnpm inspect --filter "mixed shapes" --show-properties` to see the layouts shown below.
 
 <img src="../../docs/images/inspect-shapes.png" width="760" alt="Labs inspect view of the mixed shapes bench, listing one polymorphic and one megamorphic property access" />
 

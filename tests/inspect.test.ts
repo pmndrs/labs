@@ -352,9 +352,9 @@ Handler Table (size = 0)`
   });
 
   it.each([true, false])(
-    'reports object shapes with layouts enabled=%s',
+    'reports object shapes with --show-properties enabled=%s',
     { timeout: 70_000 },
-    (layouts) => {
+    (showProperties) => {
       const output = inspect(
         `import { bench } from '@pmndrs/labs';
 const points = [{ x: 1 }, { x: 2, y: 0 }, { x: 3, z: 0 }];
@@ -368,7 +368,7 @@ const work = () => {
 new Function('fn', '%NeverOptimizeFunction(fn)')(work);
 bench('mixed shapes', work);`,
         '--json',
-        ...(layouts ? ['--layouts'] : [])
+        ...(showProperties ? ['--show-properties'] : [])
       );
       expect(output.status, output.stderr).toBe(0);
       const { inspection } = JSON.parse(output.stdout).benches[0];
@@ -378,7 +378,7 @@ bench('mixed shapes', work);`,
           access: 'load',
           key: 'x',
           shapes: 3,
-          layouts: layouts ? ['{ x }', '{ x, y }', '{ x, z }'] : [],
+          layouts: showProperties ? ['{ x }', '{ x, y }', '{ x, z }'] : [],
           at: 'work.bench.ts:6:44',
         },
         {
@@ -386,7 +386,7 @@ bench('mixed shapes', work);`,
           access: 'load',
           key: 'w',
           shapes: 6,
-          layouts: layouts
+          layouts: showProperties
             ? ['{ w }', '{ w, a }', '{ w, b }', '{ w, c }', '{ w, d }', '{ w, e }']
             : [],
           at: 'work.bench.ts:7:39',
@@ -415,7 +415,7 @@ const work = () => {
 new Function('fn', '%NeverOptimizeFunction(fn)')(work);
 bench('across a collection', work);`,
       '--json',
-      '--layouts'
+      '--show-properties'
     );
     expect(output.status, output.stderr).toBe(0);
     const { inspection } = JSON.parse(output.stdout).benches[0];
