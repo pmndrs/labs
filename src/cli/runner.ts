@@ -346,6 +346,7 @@ export async function runCLI(args: string[]) {
   const benchArgs = subcmd === 'run' || inspecting ? args.slice(1) : args;
   const shouldSave = !benchArgs.includes('--no-save');
   const json = benchArgs.includes('--json');
+  const bytecode = benchArgs.includes('--bytecode');
   const benchFilter = flagValue(benchArgs, '--filter') ?? flagValue(benchArgs, '-F');
   const failOnSlower = benchArgs.includes('--fail-on-slower');
   // In JSON mode stdout carries only the JSON document, so messages go to stderr
@@ -612,7 +613,13 @@ export async function runCLI(args: string[]) {
         cwd: s.cwd,
         env: {
           ...workerEnv(file, benchTune, tagEnv, resultFile),
-          ...(inspecting ? { LABS_INSPECT: '1' } : {}),
+          ...(inspecting
+            ? {
+                LABS_INSPECT: '1',
+                LABS_INSPECT_BYTECODE: bytecode ? '1' : '0',
+                LABS_INSPECT_LAYOUTS: benchArgs.includes('--object-layouts') ? '1' : '0',
+              }
+            : {}),
           ...(benchFilter ? { LABS_GREP_NAME: benchFilter } : {}),
           ...(reference ? { LABS_LABEL: `${DIM}${gitHint(s.git!)}${RESET}` } : {}),
         },
@@ -698,12 +705,7 @@ export async function runCLI(args: string[]) {
 
   if (inspecting) {
     if (candidate.collected.failed) process.exitCode = 1;
-    const { benches } = inspectJson(
-      result,
-      config,
-      candidate.collected.inspections,
-      benchArgs.includes('--bytecode')
-    );
+    const { benches } = inspectJson(result, config, candidate.collected.inspections, bytecode);
     if (json) emit({ benches, crashes });
     else await showInspectReport(benches);
     return;
