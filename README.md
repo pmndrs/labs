@@ -148,7 +148,7 @@ Agents are very good at this. Give one `bench inspect --json --bytecode` and let
 - **inlining**: The bytecode size the optimizer will inline for one call, and for one function in total.
 - **inlined**: Calls replaced with the body of the function. Each shows where the function is defined, where it is called, and its bytecode size.
 - **not inlined**: Calls the optimizer looked at and left as calls, with their bytecode size and the reason.
-- **polymorphic**: Property accesses that saw more than one object shape, with the layout of each shape. `megamorphic` means too many to track, which is slow. Its count is a lower bound.
+- **polymorphic**: Property accesses that saw more than one object shape. Pass `--layouts` to see the constructor and property names for each shape. `megamorphic` means too many to track, which is slow. Its count is a lower bound.
 - **deopts**: Each time optimized code was thrown away, with the reason and where it happened.
 - **called**: Every other function of yours that ran while the bench was sampled, with its share of the time. Each has the same findings as the bench.
 - **bytecode**: With `--bytecode`, the bytecode of the bench and of every function named in the findings, by source position. Addresses are left out so two reports can be diffed.
@@ -379,7 +379,7 @@ pnpm bench inspect --json               # what the engine did with each bench
 
 With `--json`, stdout holds only the JSON document and everything else goes to stderr. Each bench has a `status` (`passed`, `warning`, or `failed`), a `problem` and `advice` when it has one, and its `minDetectableChange`. Comparison verdicts are `faster`, `slower`, `neutral`, `inconclusive` (neutral, but a `minDelta` change could have been missed), `changed`, `failed`, `skipped`, or `missing`.
 
-An inspection gives each bench the same `status`, `problem` and `advice` a run gives it, with what the engine did under `inspection`, or `null` when the bench failed or the engine reported nothing. Under `inspection`, `time` is the share of the sampled time, `tiers` is the path through the compilers, `inlined` and `rejected` list calls with their `bytecodeBytes`, `limits` holds the sizes the optimizer will inline, `polymorphic` lists accesses with the `layouts` they saw, and `deopts` name positions as `file:line:column`. `called` holds the same findings for every other function that ran. `bytecode` is `null` unless `--bytecode` is passed. With it, each function has a `listing` of one row per instruction.
+An inspection gives each bench the same `status`, `problem` and `advice` a run gives it, with what the engine did under `inspection`, or `null` when the bench failed or the engine reported nothing. Under `inspection`, `time` is the share of the sampled time, `tiers` is the path through the compilers, `inlined` and `rejected` list calls with their `bytecodeBytes`, `limits` holds the sizes the optimizer will inline, `polymorphic` lists accesses with their source locations and shape counts, and `deopts` name positions as `file:line:column`. `called` holds the same findings for every other function that ran. `bytecode` is `null` unless `--bytecode` is passed. With it, each function has a `listing` of one row per instruction.
 
 Failed checks and changed output exit with 1. With `--fail-on-slower`, a slower bench also exits with 1, and a comparison that could have missed a change exits with 2: an inconclusive or skipped bench, or a candidate that ran on an unstable machine.
 
@@ -387,14 +387,17 @@ Failed checks and changed output exit with 1. With `--fail-on-slower`, a slower 
 
 `bench inspect` runs each selected bench once with the engine's logging on and reports what the engine did with it. It takes the same filters as a run and saves nothing.
 
+By default, inspect reports where a property access saw multiple object shapes and how many it saw. Pass `--layouts` to record constructor and property names for those shapes. This produces larger temporary V8 logs and fills in the `layouts` arrays in JSON. Pass `--bytecode` for instruction listings. Bytecode sizes are available by default.
+
 ```sh
 pnpm bench inspect vector                  # every bench in the matching file
 pnpm bench inspect -F "path length"        # only the benches with a matching name
+pnpm bench inspect vector --layouts        # show which object shapes reached each access
 pnpm bench inspect vector --bytecode       # also list the bytecode of each bench and what it calls
 pnpm bench inspect --json                  # the same report as JSON on stdout
 ```
 
-Outside a terminal the findings print as text:
+Outside a terminal the findings print as text. This example includes `--layouts`.
 
 ```
 ⚠ path length

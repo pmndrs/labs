@@ -67,10 +67,10 @@ export interface InlinedCall extends InspectedFunction {
  * it. `tiers` is the path the function took: each tier it rose to and each
  * point where a deopt sent it back down. A deopt lists its own position
  * first, then the call sites it was inlined through. `polymorphic` holds the
- * property accesses that saw more than one object shape, with the layout of
- * each shape. V8 reports where an access is only while its function runs
- * unoptimized, so the shapes of a megamorphic access are the ones seen by
- * then and the count is a lower bound.
+ * property accesses that saw more than one object shape. With `--layouts`,
+ * it also names those shapes. V8 reports the position of an access only
+ * while its function runs unoptimized, so the shape count of a megamorphic
+ * access is a lower bound.
  */
 export interface Findings {
   time: number | null;

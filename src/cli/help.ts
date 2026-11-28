@@ -31,6 +31,7 @@ Options
       --json                    Print judged results as JSON
       --fail-on-slower          Exit 1 when a compared bench is slower
       --bytecode                List the bytecode of each bench and what it calls, inspect only
+      --layouts                 Show constructor and property names for object shapes, inspect only
   -h, --help                    Show this help`;
 }
 
@@ -63,7 +64,10 @@ export function checkOptions(command: string, args: string[]): void {
       ],
     },
     compare: { flags: ['-l', '--last', '--json', '--fail-on-slower'], values: [] },
-    inspect: { flags: ['--json', '--bytecode'], values: ['--runtime', '-F', '--filter'] },
+    inspect: {
+      flags: ['--json', '--bytecode', '--layouts'],
+      values: ['--runtime', '-F', '--filter'],
+    },
   };
   const { flags, values } = accepted[command] ?? { flags: [], values: [] };
   for (let i = 0; i < args.length; i++) {

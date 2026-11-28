@@ -144,15 +144,16 @@ function details(bench: Bench, width: number, colors: boolean): string[] {
         { text: call.reason, style: YELLOW },
       ])
     );
+    const showLayouts = found.polymorphic.some((access) => access.layouts.length > 0);
     shown(
       'polymorphic',
-      ['access', 'shapes', 'position', 'layouts'],
+      ['access', 'shapes', 'position', ...(showLayouts ? ['layouts'] : [])],
       found.polymorphic.map(({ state, access, key, shapes, layouts, at }) => [
         { text: state, style: state === 'megamorphic' ? YELLOW : '' },
         { text: `${access} ${key}`.trim() },
         { text: state === 'megamorphic' ? `${shapes}+` : String(shapes), style: GRAY },
         { text: at, style: GRAY },
-        { text: layouts.join(' · '), style: GRAY },
+        ...(showLayouts ? [{ text: layouts.join(' · '), style: GRAY }] : []),
       ])
     );
     shown(

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
+import { readNodeDeopts } from '../src/bench/node-deopts.ts';
 import { readNodeInspection } from '../src/bench/node-inspect.ts';
 import { renderInspectView } from '../src/cli/inspect-view.ts';
 
@@ -56,11 +57,17 @@ export function big(v: Vec): number {
       `import { bench } from '@pmndrs/labs';
 import { big, dist, type Vec } from './lib/vector.ts';
 const points: Vec[] = Array.from({ length: 64 }, (_, i) => ({ x: i, y: i * 2 }));
-bench('path length', () => {
+const pathLength = () => {
   let sum = 0;
   for (let i = 1; i < points.length; i++) sum += dist(points[i - 1], points[i]) + big(points[i]);
   return sum;
-});`,
+};
+new Function('fn', '%PrepareFunctionForOptimization(fn)')(pathLength);
+pathLength();
+pathLength();
+new Function('fn', '%OptimizeFunctionOnNextCall(fn)')(pathLength);
+pathLength();
+bench('path length', pathLength);`,
       '--json',
       '--bytecode'
     );
@@ -76,7 +83,7 @@ bench('path length', () => {
     const { inspection } = bench;
     expect(inspection.engine).toMatch(/^V8 \d+\./);
     const vector = join('lib', 'vector.ts');
-    expect(inspection.workload).toEqual({ name: '', source: 'work.bench.ts:4:22' });
+    expect(inspection.workload).toEqual({ name: 'pathLength', source: 'work.bench.ts:4:20' });
     expect(inspection.tiers.at(-1)).toBe('TurboFan');
     expect(inspection.tiers).not.toContain('deopt');
     expect(inspection.inlined).toMatchObject([
@@ -106,7 +113,7 @@ bench('path length', () => {
     expect(['alone', 'in-sampling-loop']).toContain(inspection.optimized);
     // The bench comes first, then what it calls, each by source position and without addresses.
     expect(inspection.bytecode.map((fn: { name: string }) => fn.name)).toEqual([
-      '',
+      'pathLength',
       'dist',
       'lengthSq',
       'big',
@@ -198,8 +205,11 @@ bench('two paths', () => transform(++n) + batch(n));`,
         fn.source.startsWith('transform.js:')
       );
       expect(inlined).toBeDefined();
+      expect(inlined.bytecodeBytes).toBeGreaterThan(0);
       const called = inspection.called.find((fn: { source: string }) => fn.source === inlined.source);
       expect(called?.time).toBeGreaterThan(0);
+      expect(called?.bytecodeBytes).toBe(inlined.bytecodeBytes);
+      expect(inspection.bytecode).toBeNull();
     }
   );
 
@@ -237,6 +247,62 @@ bench('add one', work);`,
       expect(output.stdout).not.toMatch(/0x[0-9a-f]{6,}/);
     }
   );
+
+  it('keeps source offsets and sampling marks across long UTF-8 log records', () => {
+    project = mkdtempSync(join(tmpdir(), 'labs-inspect-'));
+    const file = pathToFileURL(join(process.cwd(), 'work.bench.ts')).href;
+    const firstLine = '界'.repeat(70_000);
+    writeFileSync(join(project, 'scripts.json'), '{}');
+    writeFileSync(join(project, 'traces.txt'), '');
+    writeFileSync(
+      join(project, 'isolate-code.log'),
+      [
+        `script-source,1,${file},${firstLine}\\nhelper()`,
+        `code-creation,JS,10,0,0x200,16,helper ${file}:2:1,0x210,~`,
+        `code-source-info,0x200,1,${firstLine.length + 1},${firstLine.length + 9},,,`,
+        `code-creation,JS,12,0,0x100,16,work ${file}:1:1,0x110,*`,
+        `code-source-info,0x100,1,0,${firstLine.length + 9},,F0O${firstLine.length + 1},S0x210`,
+        'code-creation,JS,10,0,0x300,1,labsDeoptStart0 :1:1,0x310,~',
+        `code-deopt,0,16,0x100,0,0,deopt-eager,<${file}:2:1>,wrong map`,
+        'code-creation,JS,10,0,0x400,1,labsDeoptFinish0 :1:1,0x410,~',
+      ].join('\r\n')
+    );
+    const window = { id: 0, targets: ['1,0'] };
+    expect(readNodeInspection(project, window)?.inlined).toMatchObject([
+      { name: 'helper', at: 'work.bench.ts:2:1' },
+    ]);
+    expect(readNodeDeopts(project)(window)).toBe('workload');
+  });
+
+  it('keeps a Maglev deopt with its callee when the inline frame is missing', () => {
+    project = mkdtempSync(join(tmpdir(), 'labs-inspect-'));
+    const file = pathToFileURL(join(process.cwd(), 'work.bench.ts')).href;
+    writeFileSync(join(project, 'scripts.json'), '{}');
+    writeFileSync(join(project, 'traces.txt'), '');
+    writeFileSync(
+      join(project, 'isolate-code.log'),
+      [
+        `script-source,1,${file},`,
+        `code-creation,JS,10,0,0x100,16,work ${file}:1:1,0x110,~`,
+        'code-source-info,0x100,1,0,10,,,',
+        `code-creation,JS,11,0,0x200,16,helper ${file}:2:1,0x210,+'`,
+        'code-source-info,0x200,1,20,40,,,',
+        'code-creation,JS,10,0,0x300,1,labsDeoptStart0 :1:1,0x310,~',
+        'tick,0x201',
+        `code-deopt,0,16,0x200,0,30,deopt-eager,<${file}:3:1> inlined at <${file}:2:8>,wrong map`,
+      ].join('\n')
+    );
+    const result = readNodeInspection(project, { id: 0, targets: ['1,0'] });
+    expect(result?.deopts).toEqual([]);
+    expect(result?.called).toMatchObject([
+      {
+        name: 'helper',
+        deopts: [
+          { tier: 'Maglev', reason: 'wrong map', at: ['work.bench.ts:3:1', 'work.bench.ts:2:8'] },
+        ],
+      },
+    ]);
+  });
 
   it('keeps bytecode with each generated script when V8 reuses both heap addresses', () => {
     project = mkdtempSync(join(tmpdir(), 'labs-inspect-'));
@@ -285,41 +351,50 @@ Handler Table (size = 0)`
     }
   });
 
-  it('reports property accesses that saw several object shapes', { timeout: 70_000 }, () => {
-    const output = inspect(
-      `import { bench } from '@pmndrs/labs';
+  it.each([true, false])(
+    'reports object shapes with layouts enabled=%s',
+    { timeout: 70_000 },
+    (layouts) => {
+      const output = inspect(
+        `import { bench } from '@pmndrs/labs';
 const points = [{ x: 1 }, { x: 2, y: 0 }, { x: 3, z: 0 }];
 const boxes = [{ w: 1 }, { w: 1, a: 0 }, { w: 1, b: 0 }, { w: 1, c: 0 }, { w: 1, d: 0 }, { w: 1, e: 0 }];
-bench('mixed shapes', () => {
+const work = () => {
   let sum = 0;
   for (const point of points) sum += point.x;
   for (const box of boxes) sum += box.w;
   return sum;
-});`,
-      '--json'
-    );
-    expect(output.status, output.stderr).toBe(0);
-    const { inspection } = JSON.parse(output.stdout).benches[0];
-    expect(inspection.polymorphic).toEqual([
-      {
-        state: 'polymorphic',
-        access: 'load',
-        key: 'x',
-        shapes: 3,
-        layouts: ['{ x }', '{ x, y }', '{ x, z }'],
-        at: 'work.bench.ts:6:44',
-      },
-      {
-        state: 'megamorphic',
-        access: 'load',
-        key: 'w',
-        shapes: 6,
-        layouts: ['{ w }', '{ w, a }', '{ w, b }', '{ w, c }', '{ w, d }', '{ w, e }'],
-        at: 'work.bench.ts:7:39',
-      },
-    ]);
-    expect(inspection.bytecode).toBeNull();
-  });
+};
+new Function('fn', '%NeverOptimizeFunction(fn)')(work);
+bench('mixed shapes', work);`,
+        '--json',
+        ...(layouts ? ['--layouts'] : [])
+      );
+      expect(output.status, output.stderr).toBe(0);
+      const { inspection } = JSON.parse(output.stdout).benches[0];
+      expect(inspection.polymorphic).toEqual([
+        {
+          state: 'polymorphic',
+          access: 'load',
+          key: 'x',
+          shapes: 3,
+          layouts: layouts ? ['{ x }', '{ x, y }', '{ x, z }'] : [],
+          at: 'work.bench.ts:6:44',
+        },
+        {
+          state: 'megamorphic',
+          access: 'load',
+          key: 'w',
+          shapes: 6,
+          layouts: layouts
+            ? ['{ w }', '{ w, a }', '{ w, b }', '{ w, c }', '{ w, d }', '{ w, e }']
+            : [],
+          at: 'work.bench.ts:7:39',
+        },
+      ]);
+      expect(inspection.bytecode).toBeNull();
+    }
+  );
 
   it('follows functions, code, and shapes that a collection moves', { timeout: 70_000 }, () => {
     const output = inspect(
@@ -339,7 +414,8 @@ const work = () => {
 // Unoptimized code keeps reporting where its accesses are after the move.
 new Function('fn', '%NeverOptimizeFunction(fn)')(work);
 bench('across a collection', work);`,
-      '--json'
+      '--json',
+      '--layouts'
     );
     expect(output.status, output.stderr).toBe(0);
     const { inspection } = JSON.parse(output.stdout).benches[0];

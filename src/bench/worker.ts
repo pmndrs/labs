@@ -115,6 +115,9 @@ async function childMain(index: number): Promise<void> {
       ? await (await import('./lib/bun-gc.ts')).prepareBunGc()
       : undefined;
   try {
+    const deopts = process.env.LABS_DEOPT_TRACE
+      ? markNodeDeopts(!!process.env.LABS_INSPECT)
+      : undefined;
     await import(file!);
     const calibrationRate = await probeCalibrationRate();
     const plans = process.env.LABS_BLOCK_PLANS
@@ -123,7 +126,7 @@ async function childMain(index: number): Promise<void> {
     const tune = parseTuneEnv();
     const trial = await runTrialAt(
       index,
-      process.env.LABS_DEOPT_TRACE ? { ...tune, $deopts: markNodeDeopts() } : tune,
+      deopts ? { ...tune, $deopts: deopts } : tune,
       plans,
       Number(process.env.LABS_ONLY_CASE)
     );
@@ -212,11 +215,12 @@ async function runTrialChild(
               : [
                   '--log-ic',
                   '--log-maps',
+                  ...(process.env.LABS_INSPECT_LAYOUTS === '1' ? [] : ['--no-log-maps-details']),
                   '--prof',
                   '--prof-sampling-interval=100',
                   '--trace-opt',
                   '--trace-turbo-inlining',
-                  '--print-bytecode',
+                  ...(process.env.LABS_INSPECT_BYTECODE === '1' ? ['--print-bytecode'] : []),
                   '--no-concurrent-recompilation',
                 ]),
           ];
