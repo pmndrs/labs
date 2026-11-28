@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync, readdirSync } from 'node:fs';
 import { isAbsolute, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { codeLogLines } from './node-code-log.ts';
 import type { DeoptWindow, Findings, InlinedCall, Inspection, OptimizationTier } from './types.ts';
 
 interface Code {
@@ -84,8 +85,12 @@ export function readNodeInspection(
   // Other isolates of the worker write logs of their own.
   const log = readdirSync(directory)
     .filter((name) => name.endsWith('-code.log'))
-    .map((name) => readFileSync(join(directory, name), 'utf8'))
-    .find((text) => text.includes(`,labsDeoptStart${id} `));
+    .map((name) => join(directory, name))
+    .find((path) => {
+      for (const line of codeLogLines(path))
+        if (line.startsWith('code-creation,') && line.includes(`,labsDeoptStart${id} `)) return true;
+      return false;
+    });
   if (!log) return;
   const generated: Record<string, { caller: string; label: string }> = JSON.parse(
     readFileSync(join(directory, 'scripts.json'), 'utf8')
@@ -143,7 +148,9 @@ export function readNodeInspection(
     live.delete(address);
     return code;
   };
-  for (const [record, line] of log.split('\n').entries()) {
+  let record = 0;
+  for (const line of codeLogLines(log)) {
+    record++;
     const fields = line.split(',');
     if (fields[0] === 'code-creation' && fields[1] === 'JS') {
       const [, , , , address, size, label, sfi, marker = ''] = fields;
@@ -314,6 +321,9 @@ export function readNodeInspection(
     if (fn !== undefined) listings.set(fn, listing);
   }
   const bytes = (fn: number) => {
+    // Ignition's code size is the length of its bytecode, even without a printed listing.
+    const bytecode = codes.get(fn)?.findLast((code) => code.tier === 'Ignition');
+    if (bytecode) return bytecode.size;
     const length = /^Bytecode length: (\d+)/.exec(listings.get(fn) ?? '')?.[1];
     return length === undefined ? null : Number(length);
   };
@@ -518,9 +528,13 @@ export function readNodeInspection(
   const host = [last(loop, 'TurboFan'), last(workload, 'TurboFan')].find(
     (code) => code && (code.fn === workload || code.inlined.some((call) => call.fn === workload))
   );
-  const within = (code: Code, index: number): boolean =>
-    code.fn === workload ||
-    (index >= 0 && (code.inlined[index].fn === workload || within(code, code.inlined[index].parent)));
+  const within = (code: Code, index: number): boolean => {
+    if (code.fn === workload) return true;
+    // A Maglev deopt can name an inline frame that its code log omitted.
+    for (let call = code.inlined[index]; call; call = code.inlined[call.parent])
+      if (call.fn === workload) return true;
+    return false;
+  };
   const bench = findings(workload, host, within);
 
   // Every other function of yours that the profiler saw running while the
