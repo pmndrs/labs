@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { basename, dirname, join, relative, resolve } from 'node:path';
+import { basename, dirname, join, posix, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { resolve as resolveModule } from 'import-meta-resolve';
 import { compare } from '../compare.ts';
@@ -60,15 +60,21 @@ function freqSample(workerResult: WorkerResult, file: string): FreqSample {
 const WORKER_EXT = import.meta.url.endsWith('.ts') ? 'ts' : 'mjs';
 const WORKER = fileURLToPath(new URL(`../worker.${WORKER_EXT}`, import.meta.url));
 
-function globBenchFiles(dir: string, pattern: string): string[] {
-  const suffix = pattern.replace(/^\*\*\/\*/, '');
+function globBenchFiles(dir: string, pattern: string, resultsDir: string): string[] {
+  const match = pattern.replace(/^(?:\.\/)+/, '');
   const results: string[] = [];
 
   function walk(current: string) {
     for (const entry of readdirSync(current, { withFileTypes: true })) {
       const full = join(current, entry.name);
-      if (entry.isDirectory()) walk(full);
-      else if (entry.isFile() && entry.name.endsWith(suffix)) results.push(full);
+      if (entry.isDirectory()) {
+        if (entry.name !== '.labs' && full !== resultsDir) walk(full);
+      } else if (
+        entry.isFile() &&
+        posix.matchesGlob(relative(dir, full).split(sep).join('/'), match)
+      ) {
+        results.push(full);
+      }
     }
   }
 
@@ -356,7 +362,7 @@ export async function runCLI(args: string[]) {
   const benchDir = resolve(dirname(configPath), config.benchDir);
   if (!existsSync(benchDir)) error(`benchDir not found: ${benchDir}`);
 
-  const allFiles = globBenchFiles(benchDir, config.benchMatch);
+  const allFiles = globBenchFiles(benchDir, config.benchMatch, labsDir);
   if (allFiles.length === 0)
     error(`No bench files found matching "${config.benchMatch}" in ${benchDir}`);
 
