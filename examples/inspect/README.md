@@ -44,3 +44,14 @@ pnpm inspect --json              # the same report as JSON on stdout
 
 - **slow work** sorts 4,096 numbers. It is too slow to batch, so Labs calls it once per
   sample and the report shows it `optimized alone` instead of `in the sampling loop`.
+
+<details>
+<summary>Generated functions, bytecode, and JSON output</summary>
+
+Inspect runs a single block on Node.js with V8 logging enabled. Use the default `nodeFlags` for inspection and a normal benchmark run for timings. A function appears under `called` when the profiler samples it.
+
+To give code created with `new Function` a recognizable name in the report, add a comment such as `//# sourceURL=walks/records.js` to the generated body. Source positions include V8's function wrapper.
+
+`pnpm inspect --json` writes each benchmark's status and findings to stdout. The `inspection` field contains sampled time, compiler tiers, inlined and rejected calls, property accesses, and deoptimizations. It is `null` when inspection fails or V8 reports no findings. Add `--bytecode` for instruction listings by function and source position, or `--object-layouts` for the constructors and properties observed at each access.
+
+</details>
