@@ -216,18 +216,27 @@ describe('agent output', () => {
     });
   });
 
-  it('flags different batching modes when both saved plans are available', () => {
+  it('withholds a slowdown verdict when saved plans use different batching modes', () => {
     const baseline = result('a', steady);
-    const candidate = result('b', steady);
+    const candidate = result(
+      'b',
+      steady.map((m) => m * 1.2)
+    );
     const plan = { batch: true, batch_samples: 12, batch_unroll: 4, samples: 20 };
     candidate.files[0].benchmarks[0].runs[0].stats!.plan = plan;
-    expect(compareJson(compare(baseline, candidate, config), config).warnings).toEqual([]);
-    baseline.files[0].benchmarks[0].runs[0].stats!.plan = { ...plan, batch: false, batch_samples: 0 };
-    const comparison = compareJson(compare(baseline, candidate, config), config);
-    expect(comparison.warnings).toEqual([
-      expect.stringContaining('parse changed from unbatched to batched'),
-    ]);
-    expect(comparison.benches[0].verdict).toBe('neutral');
+    const baselineStats = baseline.files[0].benchmarks[0].runs[0].stats!;
+    const compareRuns = () => compare(baseline, candidate, config);
+    expect(compareJson(compareRuns(), config).benches[0].verdict).toBe('slower');
+    baselineStats.plan = plan;
+    expect(comparisonExitCode(compareRuns(), config, candidate, true)).toBe(1);
+
+    baselineStats.plan = { ...plan, batch: false, batch_samples: 0 };
+    const mixed = compareRuns();
+    expect(compareJson(mixed, config).benches[0]).toMatchObject({
+      verdict: 'skipped',
+      reason: expect.stringContaining('unbatched to batched'),
+    });
+    expect(comparisonExitCode(mixed, config, candidate, true)).toBe(2);
   });
 
   it('reports each bench with the same judgment as the report screen', () => {
