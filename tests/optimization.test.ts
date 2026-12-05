@@ -638,15 +638,22 @@ describe('observed optimization tiers', () => {
     }
   );
 
-  it.skipIf(bun.status !== 0).each([true, false])(
-    'starts unbatched sampling in the executing JSC tier with FTL enabled %s',
-    (enabled) => {
+  it.skipIf(bun.status !== 0).each([
+    { batch: false, enabled: true },
+    { batch: false, enabled: false },
+    { batch: true, enabled: true },
+    { batch: true, enabled: false },
+    { batch: true, enabled: true, budget: 2e6 },
+  ])(
+    'observes the executing JSC tier with batch=$batch, FTL=$enabled and warmup_time=$budget',
+    ({ batch, enabled, budget }) => {
+      const samples = batch ? 512 : 3;
       const output = spawnSync(
         bun.stdout.trim(),
         [
           '--eval',
           `import { measure } from ${JSON.stringify(new URL('../src/bench/lib/measure.ts', import.meta.url).href)};
-        let clock = 0, recording = false, firstTier;
+        let clock = 0, recording = false, firstTier, lastTier;
         function work() {
           clock += 10_000;
           return $vm.ftlTrue() ? 'FTL' : $vm.dfgTrue() ? 'DFG' : 'cold';
@@ -654,13 +661,14 @@ describe('observed optimization tiers', () => {
         let before = work();
         for (let i = 0; i < 100_000 && before !== 'DFG'; i++) before = work();
         const stats = await measure(work, {
-          batch: false, gc: false, heap: false, now: () => clock,
-          min_samples: 3, max_samples: 3, min_cpu_time: 0,
-          $consume(tier) { if (recording) firstTier ??= tier; },
-          $deopts: () => ({ start() { recording = true; }, finish() {}, observed() {} }),
+          batch: ${batch}, batch_samples: 16, gc: false, heap: false, now: () => clock,
+          min_samples: ${samples}, max_samples: ${samples}, min_cpu_time: 0, warmup_time: ${budget},
+          $consume(tier) { if (recording) { firstTier ??= tier; lastTier = tier; } },
+          $deopts: () => ({ start() { recording = true; }, finish() { recording = false; }, observed() {} }),
         });
-        console.log(JSON.stringify({ supported: $vm.useFTLJIT?.(), before, firstTier,
-          reported: stats.optimization.benchmark[0] }));`,
+        console.log(JSON.stringify({ supported: $vm.useFTLJIT?.(), before, firstTier, lastTier,
+          reported: stats.optimization.benchmark[0], end: stats.optimization.benchmarkEnd[0],
+          samples: stats.samples.length }));`,
         ],
         {
           encoding: 'utf8',
@@ -677,8 +685,10 @@ describe('observed optimization tiers', () => {
       expect(output.status, output.stderr).toBe(0);
       const result = JSON.parse(output.stdout);
       expect(result.before).toBe('DFG');
-      expect(result.firstTier).toBe(enabled && result.supported ? 'FTL' : 'DFG');
+      expect(result.firstTier).toBe(result.supported && !budget ? 'FTL' : 'DFG');
       expect(result.reported.tier).toBe(result.firstTier);
+      expect(result.end).toBe(result.lastTier);
+      expect(result.samples).toBe(samples);
       if (!result.supported) expect(result.reported.time).toBeLessThan(20e6);
     }
   );

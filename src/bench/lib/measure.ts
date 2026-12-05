@@ -491,23 +491,6 @@ export async function benchFn(fn: (...args: any[]) => any, options: any = {}): P
       opts.warmup_time > 0 &&
       samples.length > 0 &&
       !opts.$counters;
-    // Keep probe results outside the sampling loop's live locals.
-    function verifiedTier(
-      tier: OptimizationTier | undefined,
-      harnessTier: OptimizationTier | undefined,
-      direct: boolean
-    ): OptimizationTier | null {
-      // JavaScriptCore tiers a function up by how much of its own code has run.
-      // One still below the optimizing tiers when sampled once per call spends
-      // its time in what it calls, so its tier says nothing about the work.
-      if (dollar_vm && !batch && (tier === 'LLInt' || tier === 'Baseline')) return null;
-      return tier &&
-        (direct ||
-          tier === harnessTier ||
-          ['Ignition', 'Sparkplug', 'LLInt', 'Baseline'].includes(harnessTier ?? ''))
-        ? tier
-        : null;
-    }
     let benchmarkEnd: OptimizationTier | null = null;
     let samplingWarmup = warmup;
     const entry = {
@@ -520,7 +503,7 @@ export async function benchFn(fn: (...args: any[]) => any, options: any = {}): P
       at: 0,
       finish(harnessTier?: OptimizationTier) {
         deopts?.finish();
-        benchmarkEnd = verifiedTier(optimization?.tier(fn), harnessTier, !batch && !dollar_vm);
+        benchmarkEnd = optimization?.samplingTier(optimization.tier(fn), harnessTier, batch) ?? null;
       },
     };
 
@@ -676,7 +659,7 @@ export async function benchFn(fn: (...args: any[]) => any, options: any = {}): P
           : observeHarness(optimization?.tier(loop), now());
       }
       function readBenchmark(at = now()): OptimizationSample | null {
-        const tier = verifiedTier(workload?.tier, harness?.tier, !batch && !dollar_vm);
+        const tier = optimization?.samplingTier(workload?.tier, harness?.tier, batch);
         return tier ? { tier, time: at - started } : null;
       }
       let optimizedAt = 0;
@@ -690,8 +673,8 @@ export async function benchFn(fn: (...args: any[]) => any, options: any = {}): P
       const preparedWorkload = requestedTurboFan || !!deferredCompiler;
       const promotionGrace = options.warmup_time === undefined ? opts.warmup_time : 0;
       const naturalDeadline = promotionGrace ? now() + promotionGrace : warmup.deadline;
-      const shouldWaitForPromotion = () =>
-        optimization?.shouldWaitForPromotion?.(workload?.tier, requestedTurboFan);
+      const shouldWaitForPromotion = (tier: OptimizationTier | undefined) =>
+        optimization?.shouldWaitForPromotion?.(tier, requestedTurboFan);
       // Warm and verify the loop that records samples.
       if (warmed) {
         samplingWarmup = createWarmup(
@@ -740,17 +723,18 @@ export async function benchFn(fn: (...args: any[]) => any, options: any = {}): P
           if (at >= samplingWarmup.settled && undersized(pass)) return null;
           if (!isWarmupDone(samplingWarmup, opts, at)) return false;
           // A stable batch can still have an ambiguous tier while its caller is optimizing.
-          if (at < samplingWarmup.deadline && workload && optimization?.frame) {
+          if (at < samplingWarmup.deadline && workload) {
             const tier = readBenchmark(at)?.tier;
-            if (!tier || (requestedTurboFan && tier !== 'TurboFan')) return false;
+            if (optimization?.frame && (!tier || (requestedTurboFan && tier !== 'TurboFan')))
+              return false;
+            if (tier && shouldWaitForPromotion(tier)) return false;
           }
           deopts?.start();
           observation.start();
           return true;
         };
         // Keep the diagnostic callback out of the sampling loop's compiled body.
-        never_optimize(entry.settle);
-        dollar_vm?.noInline(entry.settle);
+        optimization?.keepOutOfLine?.(entry.settle);
         // Prime the recording transition without executing benchmark calls.
         await run(true, 0, settle);
         harness = readHarness();
@@ -782,7 +766,9 @@ export async function benchFn(fn: (...args: any[]) => any, options: any = {}): P
         !opts.manual &&
         samples.length &&
         (preparedWorkload ||
-          (opts.warmup_samples > 0 && shouldWaitForPromotion() && now() < naturalDeadline))
+          (opts.warmup_samples > 0 &&
+            shouldWaitForPromotion(workload?.tier) &&
+            now() < naturalDeadline))
       ) {
         // Prepared workloads need the full budget for callees to warm. A naturally
         // optimizing workload can start recording as soon as the engine signal clears.
@@ -822,7 +808,7 @@ export async function benchFn(fn: (...args: any[]) => any, options: any = {}): P
           }
           const readyAt = now();
           workload = observeWorkload(optimization?.tier(fn), readyAt);
-          if (readyAt < tierDeadline && shouldWaitForPromotion()) {
+          if (readyAt < tierDeadline && shouldWaitForPromotion(workload?.tier)) {
             samplingWarmup.deadline = tierDeadline;
             return false;
           }
@@ -831,6 +817,7 @@ export async function benchFn(fn: (...args: any[]) => any, options: any = {}): P
           observation.start();
           return true;
         };
+        optimization?.keepOutOfLine?.(entry.settle);
       } else {
         workload = observeWorkload(optimization?.tier(fn), now());
         benchmark = readBenchmark();

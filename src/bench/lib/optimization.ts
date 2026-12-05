@@ -1,5 +1,5 @@
 import type { OptimizationSample, OptimizationTier } from '../types.ts';
-import { dollar_vm } from './runtime.ts';
+import { dollar_vm, never_optimize } from './runtime.ts';
 
 /**
  * Runtime probes for workload entries and the executing sampling frame.
@@ -7,7 +7,13 @@ import { dollar_vm } from './runtime.ts';
  */
 export interface OptimizationProbe {
   tier(fn: Function): OptimizationTier | undefined;
+  samplingTier(
+    workload: OptimizationTier | undefined,
+    harness: OptimizationTier | undefined,
+    batched: boolean
+  ): OptimizationTier | null;
   shouldWaitForPromotion?(tier: OptimizationTier | undefined, requestedCompilation: boolean): boolean;
+  keepOutOfLine?(callback: (...args: any[]) => unknown): void;
   turboFan?: { prepare(fn: Function): boolean; compile(fn: Function): boolean };
   frame?: string;
 }
@@ -30,7 +36,15 @@ export const optimization: OptimizationProbe | undefined = (() => {
   if (dollar_vm) {
     const vm = dollar_vm;
     return {
+      samplingTier(workload, harness, batched) {
+        // A thin unbatched wrapper can stay in a lower tier while its callee does the work.
+        if (!batched && (workload === 'LLInt' || workload === 'Baseline')) return null;
+        if (harness === workload || harness === 'LLInt' || harness === 'Baseline')
+          return workload ?? null;
+        return null;
+      },
       shouldWaitForPromotion: vm.useFTLJIT?.() ? (tier) => tier === 'DFG' : undefined,
+      keepOutOfLine: vm.noInline?.bind(vm),
       tier(fn) {
         if (!isScript(fn)) return undefined;
         return vm
@@ -123,7 +137,14 @@ export const optimization: OptimizationProbe | undefined = (() => {
     }
     return {
       frame,
+      samplingTier(workload, harness, batched) {
+        // The unbatched V8 loop stays interpreted, so each sample calls the workload directly.
+        if (!batched || harness === workload || harness === 'Ignition' || harness === 'Sparkplug')
+          return workload ?? null;
+        return null;
+      },
       shouldWaitForPromotion: (tier, requested) => requested && tier === 'Maglev',
+      keepOutOfLine: never_optimize,
       turboFan: prepare && compile ? { prepare, compile } : undefined,
       tier(fn) {
         return isScript(fn) ? tier(fn) : undefined;
