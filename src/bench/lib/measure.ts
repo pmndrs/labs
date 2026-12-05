@@ -257,6 +257,7 @@ export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Prom
   const params: string[] = Object.keys(opts.params);
   let workload: OptimizationSample | null = null;
   const compiler = optimization?.turboFan;
+  let deferredCompiler: typeof compiler;
   let verifiedTurboFan = false;
   let requestedTurboFan = false;
   let observeWorkload: ReturnType<typeof optimizationClock>;
@@ -351,7 +352,9 @@ export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Prom
       // A replayed block makes the calls the pilot made to estimate its batch
       if (!hasHooks && opts.batch_samples && now() < warmup.deadline)
         await warmCalls(batchSize(opts, single));
-      if (compiler?.compile(fn)) {
+      // Give V8 feedback from the body and its hooks before it chooses what to inline.
+      if (hasHooks) deferredCompiler = compiler;
+      else if (compiler?.compile(fn)) {
         requestedTurboFan = true;
         await warmCalls(1);
         // Use the median of warmed windows for the pilot and the same preparation on replay.
@@ -767,7 +770,12 @@ export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Prom
           deopts?.start();
           observation.start();
         }
-      } else if (!batch && !opts.manual && requestedTurboFan && samples.length) {
+      } else if (
+        !batch &&
+        !opts.manual &&
+        (requestedTurboFan || deferredCompiler) &&
+        samples.length
+      ) {
         // Callees can tier up long after the workload has a TurboFan entry.
         // Spread timing windows over the preparation budget in the recording loop.
         const at = now();
@@ -794,8 +802,10 @@ export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Prom
             }
             return false;
           }
-          workload = observeWorkload(optimization?.tier(fn), at);
-          benchmark = readBenchmark(at);
+          if (deferredCompiler) requestedTurboFan = deferredCompiler.compile(fn);
+          const readyAt = now();
+          workload = observeWorkload(optimization?.tier(fn), readyAt);
+          benchmark = readBenchmark(readyAt);
           deopts?.start();
           observation.start();
           return true;

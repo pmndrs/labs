@@ -37,7 +37,7 @@ export function isWarmupDone(
   return opts.warmup_samples <= 0 || (state.stable && now >= state.settled) || now >= state.deadline;
 }
 
-/** Enough full windows ran within the budget, yet their per-call costs never agreed. */
+/** The final timing windows were long enough to measure and their per-call costs varied. */
 export function isWarmupUnsettled(
   state: WarmupState,
   opts: Pick<Options, 'warmup_samples'>
