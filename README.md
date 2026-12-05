@@ -349,6 +349,23 @@ Use `.dense_range('size', 8, 32, 8)` for evenly spaced sizes (8, 16, 24, 32). La
 
 For output snapshots, see [Test correctness](#test-correctness). For GPU passes and self-timed work, see the [GPU example](examples/gpu).
 
+#### Dead code elimination (DCE)
+
+A JavaScript engine can discard a calculation if nothing uses its result. Return the computed value from the timed function. If a CPU benchmark runs about as fast as an empty call, Labs flags it as “likely optimized out.”
+
+```ts
+import { bench } from '@pmndrs/labs'
+
+bench('sum of squares', function* () {
+  const values = Float64Array.from({ length: 256 }, (_, i) => i)
+  yield () => {
+    let sum = 0
+    for (const value of values) sum += value * value
+    return sum // Labs consumes this value on each timed call
+  }
+})
+```
+
 ### Configuration
 
 Set these options with `defineConfig` in `labs.config.ts`. Only `benchDir` is required.
