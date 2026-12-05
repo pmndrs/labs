@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpus, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -92,6 +92,32 @@ describe('CLI options', () => {
     expect(output.status, output.stderr).toBe(0);
     const names = JSON.parse(output.stdout).benches.map((bench: { name: string }) => bench.name);
     expect(names).toEqual(['gamma']);
+  });
+
+  it('saves the Node host when a benchmark installs a DOM', () => {
+    cwd = mkdtempSync(join(tmpdir(), 'labs-dom-'));
+    writeFileSync(join(cwd, 'package.json'), '{"type":"module"}');
+    writeFileSync(
+      join(cwd, 'labs.config.ts'),
+      `import { defineConfig } from ${JSON.stringify(new URL('../src/index.ts', import.meta.url).href)};
+       export default defineConfig({ benchDir: '.', blocks: 2, blockTime: 1e-9 });`
+    );
+    writeFileSync(
+      join(cwd, 'dom.bench.ts'),
+      `import { bench } from '@pmndrs/labs';
+       Object.assign(globalThis, { window: globalThis, document: {} });
+       bench('render', () => 1);`
+    );
+
+    const output = spawnSync(process.execPath, cli('-n', 'dom'), { cwd, encoding: 'utf8' });
+    expect(output.status, output.stderr).toBe(0);
+    const saved = JSON.parse(readFileSync(join(cwd, '.labs/results/dom.json'), 'utf8'));
+    expect(saved.hardware).toMatchObject({
+      runtime: 'node',
+      arch: `${process.arch}-${process.platform}`,
+      cpu: cpus()[0]?.model || null,
+    });
+    expect(saved.context.version).toBe(process.versions.node);
   });
 
   it('compares two saved results by name', () => {

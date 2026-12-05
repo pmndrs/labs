@@ -4,6 +4,9 @@
  * dynamic imports. None depend on benchmark state.
  */
 
+// Node benchmarks can install a DOM, including through a preload.
+const hostWindow = globalThis.process?.versions?.node ? undefined : globalThis.window;
+
 /** Whether the terminal supports ANSI colors (`FORCE_COLOR` / `NO_COLOR`). */
 export function colors(): any {
   return (
@@ -18,7 +21,7 @@ export function colors(): any {
 
 /** Detect the CPU model string via `os.cpus()` or equivalent. */
 export async function cpu(): Promise<string | null> {
-  if (globalThis.document) return null;
+  if (hostWindow) return null;
   if ((globalThis as any).process?.versions?.webcontainer) return null;
   try {
     let n;
@@ -70,9 +73,9 @@ export function runtime(): string | null {
   if ((globalThis as any).process?.versions?.llrt) return 'llrt';
   if ((globalThis as any).process?.versions?.webcontainer) return 'webcontainer';
   if ((globalThis as any).inIon && (globalThis as any).performance?.mozMemory) return 'spidermonkey';
-  if ((globalThis as any).window && (globalThis as any).netscape && (globalThis as any).InternalError)
+  if (hostWindow && (globalThis as any).netscape && (globalThis as any).InternalError)
     return 'firefox';
-  if ((globalThis as any).window && (globalThis as any).navigator && (Error as any).prepareStackTrace)
+  if (hostWindow && (globalThis as any).navigator && (Error as any).prepareStackTrace)
     return 'chromium';
   if ((globalThis as any).navigator?.userAgent?.toLowerCase?.()?.includes?.('quickjs-ng'))
     return 'quickjs-ng';
@@ -88,25 +91,21 @@ export function runtime(): string | null {
     new Error().stack?.includes('runtime@')
   )
     return 'jsc';
-  if (
-    (globalThis as any).window &&
-    (globalThis as any).navigator &&
-    new Error().stack?.includes('runtime@')
-  )
+  if (hostWindow && (globalThis as any).navigator && new Error().stack?.includes('runtime@'))
     return 'webkit';
 
   if ((globalThis as any).os && (globalThis as any).std) return 'quickjs';
   if ((globalThis as any).Bun) return 'bun';
   if ((globalThis as any).Deno) return 'deno';
   if ((globalThis as any).HermesInternal) return 'hermes';
-  if ((globalThis as any).window && (globalThis as any).navigator) return 'browser';
+  if (hostWindow && (globalThis as any).navigator) return 'browser';
   if ((globalThis as any).process) return 'node';
   else return null;
 }
 
 /** Detect the CPU architecture / platform (e.g. `arm64-darwin`). */
 export async function arch(): Promise<string | null> {
-  if (globalThis.document) return null;
+  if (hostWindow) return null;
   if (runtime() === 'webcontainer') return 'js + wasm';
   try {
     let n;
