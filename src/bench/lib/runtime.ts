@@ -47,7 +47,7 @@ export const dollar_vm:
   | {
       codeBlockFor(value: unknown): string | undefined;
       codeBlockForFrame(index: number): unknown;
-      noInline(fn: Function): void;
+      noInline?(fn: Function): void;
       ftlTrue(): boolean;
       useFTLJIT?(): boolean;
     }
