@@ -245,6 +245,46 @@ describe('observed optimization tiers', () => {
       expect(stats!.optimization!.deoptimized).toEqual([false, false]);
   });
 
+  it('keeps the batched sampling loop optimized across a collection', () => {
+    project = mkdtempSync(join(tmpdir(), 'labs-sampling-gc-'));
+    const output = spawnSync(
+      process.execPath,
+      [
+        '--allow-natives-syntax',
+        '--expose-gc',
+        '--no-concurrent-recompilation',
+        '--log-code',
+        '--log-deopt',
+        '--no-log-source-code',
+        '--logfile=case-code.log',
+        '--redirect-code-traces',
+        '--redirect-code-traces-to=trace.txt',
+        '--input-type=module',
+        '--eval',
+        `import { measure } from ${JSON.stringify(new URL('../src/bench/lib/measure.ts', import.meta.url).href)};
+      import { markNodeDeopts } from ${JSON.stringify(new URL('../src/bench/node-deopts.ts', import.meta.url).href)};
+      let recording = false, calls = 0;
+      function collect() { if (recording && ++calls === 40) globalThis.gc(); }
+      %NeverOptimizeFunction(collect);
+      function work() { collect(); return 42; }
+      const watch = markNodeDeopts();
+      const stats = await measure(work, {
+        batch: true, batch_samples: 4, heap: false, min_samples: 64, max_samples: 64, min_cpu_time: 0,
+        $deopts(functions) {
+          const marks = watch(functions);
+          return { ...marks, start() { marks.start(); recording = true; } };
+        },
+      });
+      console.log(JSON.stringify({ calls, window: stats.optimization.window }));`,
+      ],
+      { cwd: project, encoding: 'utf8', timeout: 30_000 }
+    );
+    expect(output.status, output.stderr).toBe(0);
+    const { calls, window } = JSON.parse(output.stdout);
+    expect(calls).toBe(256);
+    expect(readNodeDeopts(project)(window)).toBe(false);
+  });
+
   it.each(['during', 'after', 'unrelated'])('attributes a recovered deopt %s sampling', (phase) => {
     project = mkdtempSync(join(tmpdir(), 'labs-deopt-test-'));
     const output = spawnSync(
