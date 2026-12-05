@@ -237,29 +237,48 @@ Linux gives the most controls getting the best possible environment for testing.
 
 ## API
 
-Add `"bench": "labs"` to the scripts in your `package.json` to use `pnpm bench`. Runs save their results by default.
+Add `"bench": "labs"` to the scripts in your `package.json` to use `pnpm bench`. Run `pnpm bench --help` for all options.
 
 ```sh
-pnpm bench                       # Run all benchmarks
-pnpm bench vec3 "@stress"        # Filter by file name and tag
-pnpm bench --baseline -n before  # Save a baseline named "before"
-pnpm bench --compare             # Run again and compare with the baseline
+# Run benchmarks
+pnpm bench                         # Run all benchmarks and save the result
+pnpm bench vec3 "@stress"          # Filter by file name and tag
+pnpm bench --filter normalize      # Filter by group or benchmark name
+pnpm bench --no-save               # Run without saving
+
+# Set a baseline
+pnpm bench --baseline -n before    # Run and save a new baseline
+pnpm bench baseline before         # Set a saved result as the baseline
+pnpm bench baseline                # Choose a baseline interactively
+
+# Compare runs
+pnpm bench --compare -n after      # Run, save, and compare with the baseline
+pnpm bench compare after           # Compare a saved result with the baseline
+pnpm bench compare before after    # Compare two saved results, baseline first
+pnpm bench compare                 # Pick a result to compare with the baseline
+pnpm bench compare --last          # Reopen the last comparison
+pnpm bench --against main          # Benchmark the working tree against main
+
+# Manage saved results
+pnpm bench list                    # Browse saved results
+pnpm bench delete after            # Delete one result
+pnpm bench prune                   # Delete unstable results while keeping the baseline
+pnpm bench clear                   # Delete all saved results
 ```
 
 <details>
-<summary>More run options and saved results</summary>
+<summary>Result names and storage</summary>
 
-| Option                              | Use                                                                                                           |
-| ----------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `--filter <text>`                   | Select benchmarks by group or bench name.                                                                     |
-| `--no-save`                         | Run without saving a result.                                                                                  |
-| `--blocks <n>`                      | Set the number of fresh-process blocks per benchmark.                                                         |
-| `--against <revision or directory>` | Compare the working tree with a revision or checkout. Add `--candidate <directory>` to compare two checkouts. |
-| `-m <message>`                      | Add a description to the result.                                                                              |
-| `--force`                           | Overwrite an existing named result without prompting.                                                         |
-| `--help`                            | List all commands, options, and shortcuts.                                                                    |
+By default, results are saved in `.labs/results/` beside the config file. Names use the short Git commit hash, with `-dirty` for uncommitted changes and a suffix such as `-2` for repeat runs. Outside Git, Labs uses a timestamp. Use `-n` to choose a name, `-m` to add a description, and `--force` to overwrite an existing result.
 
-Labs saves each result in `.labs/results/<name>.json` relative to the config file by default. In a Git repository, the name uses the short commit hash, with `-dirty` for uncommitted changes and a suffix such as `-2` for repeat runs. Outside Git, Labs uses a timestamp.
+</details>
+
+<details>
+<summary>How comparisons work</summary>
+
+`--against` runs both versions in alternating blocks and saves both results. It accepts a Git revision or checkout directory. To compare two existing checkouts, use `--against ../before --candidate ../after`.
+
+Saved runs must match on CPU model, architecture, and runtime. Labs skips a benchmark’s timing comparison if batching or GC observation differed between runs, or if there were too few blocks for a verdict. Use `--blocks` to change the number of blocks per benchmark. See [how to read a comparison](#compare) and the [statistical comparison strategy](#statistical-comparison-strategy).
 
 </details>
 
@@ -267,88 +286,6 @@ Labs saves each result in `.labs/results/<name>.json` relative to the config fil
 
 > [!CAUTION]
 > Below are AI generated docs that will get edited eventually. For now it lives here as notes.
-
-## Running without saving
-
-```sh
-pnpm bench --no-save                    # run all, no save
-pnpm bench run --no-save "relation"    # filtered, no save
-pnpm bench --no-save "@relation"       # filtered by tag, no save
-pnpm bench --no-save --blocks 3        # no save, with 3 blocks for faster feedback
-```
-
-## Managing Results
-
-```sh
-pnpm bench list                        # list all saved results
-pnpm bench delete "v1.2.0"             # delete a specific saved result
-pnpm bench prune                       # remove results with unstable CPU clocks
-pnpm bench clear                       # delete all saved results
-```
-
-`bench list` shows each result's name, description, timestamp, and CPU. The current baseline is marked with `(baseline)`.
-
-## Baseline
-
-```sh
-pnpm bench baseline                    # interactive baseline picker
-pnpm bench baseline "v1.2.0"          # set a result as the baseline
-pnpm bench --baseline                 # save and set the new result as baseline
-pnpm bench -b                         # shorthand for --baseline
-```
-
-## Comparing
-
-```sh
-pnpm bench compare                     # interactive picker (latest preselected)
-pnpm bench compare "v1.3.0"           # compare named result vs baseline
-pnpm bench compare "v1.2.0" "v1.3.0"  # compare two saved results, baseline first
-pnpm bench compare --last             # replay the last compared pair
-pnpm bench compare -l                 # shorthand for --last
-```
-
-`--against <rev|dir>` and `--candidate <rev|dir>` each name a tree. An existing directory is used as it is, so worktrees other tools created can be compared directly, uncommitted changes included. Anything else is a git revision, checked out detached into a temporary worktree that is removed when the run ends. A tree without `node_modules` links the working checkout's for the run, so both sides resolve the same dependencies and only the code under test differs. Bench files are discovered in the working tree and matched by path in each side. A file one side lacks runs on the other side only. `-n` names the candidate's result, the reference's result is named after its commit, and the baseline pointer is neither read nor set. `--baseline` and `--compare` are rejected alongside `--against`. `--candidate` alone measures that tree in place of the working checkout.
-
-In an interactive terminal, comparison opens a full-screen view with a scrolling benchmark list and a fixed inspector below it. Use `↑` / `↓`, `Page Up` / `Page Down`, or `Home` / `End` to select a result. Press `q` or `Esc` to return to the previous terminal screen. `Ctrl+C` exits with code 130. The layout follows terminal resizing, and `[` / `]` scroll inspector details when the screen is short or a result has long warnings.
-
-The inspector shows baseline and candidate medians, pooled-sample histograms on a shared scale, p99, GC, and heap per iteration. A shaded row shows the percentage changes. The `p` badge sits beside the benchmark name, and the footer summarizes faster, slower, and neutral results alongside the controls. Below the measurements:
-
-- **consistency ✦ N runs** plots the actual fresh-process block medians in two adjacent rows, baseline in cyan above candidate in magenta. Single runs use regular dots, and multiple runs at the same plotted position use larger dots. Endpoint labels describe the shared time scale.
-- **spread ✦ 95% ci** shows the Hodges-Lehmann effect and its confidence interval, with the bounds below the end caps. The shaded band is `±minDelta`, and the central mark is zero. The confidence level follows `alpha`, and all benchmarks share the same effect scale.
-
-Warnings remain available in the inspector. GC, heap, and p99 changes are descriptive, not independent statistical verdicts. `NO_COLOR` removes color while retaining the layout and verdict symbols.
-
-Redirected output, CI, and `TERM=dumb` use the printable report. Its table starts at 96 columns with 28 columns for benchmark titles, and grows to fit longer titles or wider metric values:
-
-| Column    | Description                                                                                                            |
-| --------- | ---------------------------------------------------------------------------------------------------------------------- |
-| baseline  | Median of the baseline's fresh-process block medians                                                                   |
-| candidate | Median of the candidate's fresh-process block medians                                                                  |
-| Δp50      | Signed percent change between those two medians; descriptive and not used by the verdict gate                          |
-| Δp99      | Descriptive percent change in p99 from the pooled inner samples                                                        |
-| p         | Two-sided Mann-Whitney U p-value on block medians; at or below `alpha` passes the statistical-significance gate        |
-| Δ CI      | Nominal `1 − alpha` interval for the Hodges-Lehmann relative effect used by the verdict; not an interval around `Δp50` |
-
-Each row is prefixed with a verdict icon: green `▲` (faster), red `▼` (slower), or gray `■` (neutral). A red `✗` marks a bench whose snapshot differs from the baseline and shows `output changed` in place of a verdict. Candidate runs that failed a check or threw are listed under `failed` and receive no verdict. The verdict uses the Mann-Whitney p-value and the Hodges-Lehmann relative effect, not `Δp50`. In the printable report, below each row, two distribution sparklines sit under their respective columns — baseline (cyan) and candidate (magenta) — on a shared axis. The sparklines use pooled inner samples and are descriptive only. When both runs recorded gc or heap, the sparkline row ends with `gc(…)` and `heap(…)`: the candidate's median value and its percent change from the baseline's median. The tags keep the same positions across rows, including when one metric is absent. These metrics carry no verdict and show `—` when the baseline is zero.
-
-Comparison is gated. Two runs must pass environment checks before results are shown.
-
-**Environment checks** (fail = entire comparison is denied):
-
-- **Hardware match** — CPU model, architecture, and runtime (Node/Bun/etc.) must be identical between runs.
-
-**Environment warnings** (non-blocking, printed above results):
-
-- **Clock drift** — if either run's CPU frequency drifted > 5% during the run, a warning is shown. On Apple Silicon this is expected (no governor or turbo control); on other platforms it usually means turbo boost or thermal throttling is active.
-- **Clock speed mismatch** — if the two runs' median clock speeds differ by > 5%, a warning is shown. Absolute timings may not be directly comparable.
-- **Block count mismatch** — unequal counts are supported, but the actual counts determine whether the test can reach the configured significance level.
-
-**Per-benchmark eligibility and annotations:**
-
-- **Not missing** — the bench must exist in both runs. Benches present only in baseline or only in candidate are reported separately.
-- **Batching mode** must match. Labs skips the timing comparison if one run batched calls and the other timed them individually.
-- **Limited-resolution benches are annotated, not skipped** — a bench whose approximate between-block resolution is coarser than `minDelta` still gets judged because the rank test already responds to spread. Its row carries a `⚠ ~±N%` marker; a neutral result there is inconclusive at the shown resolution, not evidence of no change.
-- **Block replication** — both sides need at least two fresh-process blocks, and their combined counts must permit an exact p-value at or below `alpha`. Results saved before blocked sampling are skipped.
 
 ## Scripts and agents
 
