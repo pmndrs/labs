@@ -125,23 +125,28 @@ export function runStatus(
       message: 'results change between runs',
       advice: 'make the work deterministic',
     };
+  const medians = stats.blocks?.medians ?? [];
+  const resolution = medians.length >= 2 ? comparisonResolution(medians) : undefined;
+  const precision =
+    resolution === undefined
+      ? ''
+      : `min detectable change ±${Number((resolution * 100).toPrecision(2))}%`;
   if (stats.kind !== 'gpu' && stats.unsettled)
     return {
       symbol: '⚠',
       problem: 'unsettled',
-      message: 'timings varied at the end of warm-up',
+      message: 'timings varied at the end of warm-up' + (precision ? ` · ${precision}` : ''),
+      minDetectableChange: resolution,
       advice: '',
     };
-  const medians = stats.blocks?.medians ?? [];
-  const resolution = comparisonResolution(medians);
-  if (medians.length >= 2 && resolution > minDelta) {
+  if (resolution !== undefined && resolution > minDelta) {
     // Probe readings that track the run medians point at the machine, not the bench
     const machine = calibrationExplainedFraction(medians, stats.blocks!.freqs) >= 0.5;
     return {
       symbol: '⚠',
       problem: 'imprecise',
       minDetectableChange: resolution,
-      message: `min detectable change ±${Math.round(resolution * 100)}%`,
+      message: precision,
       advice: machine
         ? stats.kind === 'gpu'
           ? 'rerun with an idle GPU'
@@ -153,7 +158,7 @@ export function runStatus(
     symbol: '✓',
     message: '',
     advice: '',
-    ...(medians.length >= 2 ? { minDetectableChange: resolution } : {}),
+    minDetectableChange: resolution,
   };
 }
 
