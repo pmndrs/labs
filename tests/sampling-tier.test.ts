@@ -1,14 +1,51 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { measure } from '../src/bench/lib/measure.ts';
+import { optimization } from '../src/bench/lib/optimization.ts';
 
 // The workload has a TurboFan entry while the sampling frame starts in Maglev.
 vi.mock('../src/bench/lib/optimization.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/bench/lib/optimization.ts')>()),
   optimization: {
     tier: () => 'TurboFan',
+    turboFan: { prepare: () => false, compile: () => true },
     frame: "$now() >= 30_000 ? 'TurboFan' : 'Maglev'",
   },
 }));
+
+describe('unbatched tier verification', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it.each`
+    scenario                            | promotion   | budget       | tier          | earliest | latest
+    ${'uses the normal warm-up'}        | ${0}        | ${undefined} | ${'TurboFan'} | ${100}   | ${125}
+    ${'waits for a late promotion'}     | ${150}      | ${undefined} | ${'TurboFan'} | ${150}   | ${165}
+    ${'stops if promotion never comes'} | ${Infinity} | ${undefined} | ${'Maglev'}   | ${200}   | ${225}
+    ${'honors an explicit time budget'} | ${150}      | ${100}       | ${'Maglev'}   | ${100}   | ${125}
+  `('$scenario', async ({ promotion, budget, tier, earliest, latest }) => {
+    let clock = 0;
+    vi.spyOn(optimization!.turboFan!, 'prepare').mockReturnValue(true);
+    vi.spyOn(optimization!, 'tier').mockImplementation(() =>
+      clock >= promotion * 1e6 ? 'TurboFan' : 'Maglev'
+    );
+    const stats = await measure(() => (clock += clock >= promotion * 1e6 ? 0.5e6 : 1e6), {
+      now: () => clock,
+      gc: false,
+      heap: false,
+      batch: false,
+      warmup_time: budget === undefined ? undefined : budget * 1e6,
+      min_samples: 3,
+      max_samples: 3,
+      min_cpu_time: 0,
+    });
+    const start = stats.optimization!.benchmark![0]!;
+    expect(start.tier).toBe(tier);
+    expect(start.time / 1e6).toBeGreaterThanOrEqual(earliest);
+    expect(start.time / 1e6).toBeLessThan(latest);
+    expect(stats.samples).toEqual(Array(3).fill(tier === 'TurboFan' ? 0.5e6 : 1e6));
+  });
+});
 
 describe('batched tier verification', () => {
   it('stops sampling warmup at its deadline', async () => {
