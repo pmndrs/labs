@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -54,6 +54,37 @@ describe('CLI options', () => {
     expect(output.status, output.stderr).toBe(0);
     const files = JSON.parse(output.stdout).benches.map((bench: { file: string }) => bench.file);
     expect(files).toEqual(['alpha.bench.ts', 'beta.bench.ts']);
+  });
+
+  it('matches bench paths and excludes scratch and saved results', () => {
+    cwd = mkdtempSync(join(tmpdir(), 'labs-discovery-'));
+    writeFileSync(join(cwd, 'package.json'), '{"type":"module"}');
+    writeFileSync(
+      join(cwd, 'labs.config.ts'),
+      `import { defineConfig } from ${JSON.stringify(new URL('../src/index.ts', import.meta.url).href)};
+       export default defineConfig({ benchDir: '.', resultsDir: 'suites/output',
+         benchMatch: './suites/{api,ui,.labs,output}/**/*.bench.{js,ts}', blockTime: 1e-9, blocks: 2 });`
+    );
+    for (const dir of [
+      'suites/api/nested',
+      'suites/ui',
+      'suites/.labs',
+      'suites/output',
+      'other/api',
+    ]) {
+      mkdirSync(join(cwd, dir), { recursive: true });
+      const name = dir.split('/').at(-1)!;
+      writeFileSync(
+        join(cwd, dir, name + (name === 'ui' ? '.bench.js' : '.bench.ts')),
+        `import { bench } from '@pmndrs/labs'; bench('${name}', () => 1);`
+      );
+    }
+    const output = spawnSync(process.execPath, cli('--no-save', '--json'), { cwd, encoding: 'utf8' });
+    expect(output.status, output.stderr).toBe(0);
+    expect(JSON.parse(output.stdout).benches.map((bench: { name: string }) => bench.name)).toEqual([
+      'nested',
+      'ui',
+    ]);
   });
 
   it('runs only the benches a name filter selects', () => {
