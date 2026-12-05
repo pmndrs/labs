@@ -1,14 +1,18 @@
 import type { OptimizationSample, OptimizationTier } from '../types.ts';
 import { dollar_vm } from './runtime.ts';
 
-/** Workload entry tiers and probes for the executing sampling frame. */
-export const optimization:
-  | {
-      tier(fn: Function): OptimizationTier | undefined;
-      turboFan?: { prepare(fn: Function): boolean; compile(fn: Function): boolean };
-      frame?: string;
-    }
-  | undefined = (() => {
+/**
+ * Runtime probes for workload entries and the executing sampling frame.
+ * Engines can signal when more untimed calls could let the observed tier promote.
+ */
+export interface OptimizationProbe {
+  tier(fn: Function): OptimizationTier | undefined;
+  shouldWaitForPromotion?(tier: OptimizationTier | undefined, requestedCompilation: boolean): boolean;
+  turboFan?: { prepare(fn: Function): boolean; compile(fn: Function): boolean };
+  frame?: string;
+}
+
+export const optimization: OptimizationProbe | undefined = (() => {
   const scripts = new WeakMap<Function, boolean>();
   // oxlint-disable-next-line typescript/unbound-method
   const stringify = Function.prototype.toString;
@@ -26,6 +30,7 @@ export const optimization:
   if (dollar_vm) {
     const vm = dollar_vm;
     return {
+      shouldWaitForPromotion: vm.useFTLJIT?.() ? (tier) => tier === 'DFG' : undefined,
       tier(fn) {
         if (!isScript(fn)) return undefined;
         return vm
@@ -118,6 +123,7 @@ export const optimization:
     }
     return {
       frame,
+      shouldWaitForPromotion: (tier, requested) => requested && tier === 'Maglev',
       turboFan: prepare && compile ? { prepare, compile } : undefined,
       tier(fn) {
         return isScript(fn) ? tier(fn) : undefined;
