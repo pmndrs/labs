@@ -487,6 +487,8 @@ export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Prom
     }
     let benchmarkEnd: OptimizationTier | null = null;
     const entry = {
+      // V8 can invalidate the compiled loop if GC clears its warmup call target.
+      settle: undefined as ((duration: number, count: number) => boolean | null) | undefined,
       tier: undefined as OptimizationTier | undefined,
       at: 0,
       finish(harnessTier?: OptimizationTier) {
@@ -540,12 +542,12 @@ export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Prom
       if (atLimit && !$settle) break;
       ${afterSample}
       if (atLimit || ($settle && $now() >= $warmUntil)) {
-        const settled = $settle(t / _, _);
+        const settled = $entry.settle(t / _, _);
         if (settled === null) return;
         if (settled) {
           $minSamples = $recordSamples;
           $minTime = $recordTime;
-          $settle = null;
+          $settle = false;
           ${initCounters}
         }
         ${optimization?.frame ? `$entry.tier = ${optimization.frame}; $entry.at = $now();` : ''}
@@ -611,7 +613,7 @@ export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Prom
     const run = (
       warm: boolean,
       minSamples = warm ? opts.warmup_samples : opts.min_samples,
-      settle?: (duration: number, count: number) => boolean | null
+      settle = false
     ) =>
       loop(
         fn,
@@ -658,7 +660,7 @@ export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Prom
         if (resizable && pass < opts.batch_floor && size > batchSamples) resized = size;
         return resized > 0;
       };
-      let settle: Parameters<typeof run>[2];
+      let settle = false;
       // Warm and verify the loop that records samples.
       if (warmed) {
         samplingWarmup = createWarmup(
@@ -683,7 +685,8 @@ export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Prom
           await run(true, 1);
         harness = readHarness();
         let priming = true;
-        settle = (pass) => {
+        settle = true;
+        entry.settle = (pass) => {
           if (priming) {
             priming = false;
             return true;
@@ -715,8 +718,8 @@ export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Prom
           return true;
         };
         // Keep the diagnostic callback out of the sampling loop's compiled body.
-        never_optimize(settle);
-        dollar_vm?.noInline(settle);
+        never_optimize(entry.settle);
+        dollar_vm?.noInline(entry.settle);
         // Prime the recording transition without executing benchmark calls.
         await run(true, 0, settle);
         harness = readHarness();
@@ -732,14 +735,14 @@ export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Prom
             !undersized(pass)
           ) {
             optimizedAt = now();
-            settle = undefined;
+            settle = false;
             deopts?.start();
             observation.start();
           }
         }
         if (settle && now() >= samplingWarmup.deadline) {
           workload = observeWorkload(optimization?.tier(fn), now());
-          settle = undefined;
+          settle = false;
           deopts?.start();
           observation.start();
         }
@@ -752,7 +755,8 @@ export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Prom
           1,
           Math.ceil(opts.warmup_time / (2 * opts.warmup_samples * Math.max(single, 1)))
         );
-        settle = (_, count) => {
+        settle = true;
+        entry.settle = (_, count) => {
           const at = now();
           if (count) {
             // A GC pause in one call should not hide the typical cost of a warm window.
