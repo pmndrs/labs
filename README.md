@@ -223,8 +223,6 @@ bench('append', function* () {
 
 ### Commands
 
-Add `"bench": "labs"` to the scripts in your `package.json` to use `pnpm bench`. Run `pnpm bench --help` for all options.
-
 ```sh
 # Run benchmarks
 pnpm bench                         # Run all benchmarks and save the result
