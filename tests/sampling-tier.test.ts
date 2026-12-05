@@ -8,6 +8,8 @@ vi.mock('../src/bench/lib/optimization.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/bench/lib/optimization.ts')>()),
   optimization: {
     tier: () => 'TurboFan',
+    samplingTier: (workload: OptimizationTier, harness: OptimizationTier, batched: boolean) =>
+      !batched || workload === harness ? workload : null,
     shouldWaitForPromotion: (tier: OptimizationTier | undefined, requested: boolean) =>
       requested && tier === 'Maglev',
     turboFan: { prepare: () => false, compile: () => true },
