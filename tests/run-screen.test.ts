@@ -339,7 +339,7 @@ describe('run report', () => {
     {
       name: 'unsettled',
       change: { unsettled: true },
-      line: 'warmup never settled',
+      line: 'timings varied at the end of warm-up',
     },
     {
       name: 'nondeterministic',

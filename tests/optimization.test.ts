@@ -488,6 +488,34 @@ describe('observed optimization tiers', () => {
     expect(JSON.parse(output.stdout)).toEqual({ dropped: true, tier: 'TurboFan' });
   });
 
+  it('warms a workload with per-call hooks before requesting TurboFan', () => {
+    const output = spawnSync(
+      process.execPath,
+      [
+        '--allow-natives-syntax',
+        '--invocation-count-for-turbofan=1000000',
+        '--input-type=module',
+        '--eval',
+        `import { measure } from ${JSON.stringify(new URL('../src/bench/lib/measure.ts', import.meta.url).href)};
+      let clock = 0, firstOptimized;
+      function work() { clock += 1e6; }
+      const stats = await measure(work, {
+        before() { if (firstOptimized === undefined && %ActiveTierIsTurbofan(work)) firstOptimized = clock; },
+        now: () => clock, gc: false, heap: false, warmup_time: 100e6,
+        min_samples: 4, max_samples: 4, min_cpu_time: 0,
+      });
+      console.log(JSON.stringify({ firstOptimized, tier: stats.optimization.benchmark[0].tier,
+        samples: stats.samples }));`,
+      ],
+      { encoding: 'utf8', timeout: 30_000 }
+    );
+    expect(output.status, output.stderr).toBe(0);
+    const result = JSON.parse(output.stdout);
+    expect(result.firstOptimized).toBeGreaterThanOrEqual(100e6);
+    expect(result.tier).toBe('TurboFan');
+    expect(result.samples).toEqual(Array(4).fill(1e6));
+  });
+
   it.skipIf(bun.status !== 0)('matches the executing unbatched JSC benchmark', () => {
     const output = spawnSync(
       bun.stdout.trim(),
