@@ -35,6 +35,8 @@ group('array @stress', () => {
 })
 ```
 
+Yield `{ before, bench, after }` when a call needs fresh state or cleanup. Labs awaits `before` before each call and `after` afterward, outside the timing for `bench`. Either hook is optional. A benchmark with either hook uses one call per sample and requires `concurrency: 1`. For very short calls, clock resolution can limit accuracy.
+
 ### Run
 
 Run your benchmarks with the `bench` command.
