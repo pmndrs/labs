@@ -1,12 +1,15 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { measure } from '../src/bench/lib/measure.ts';
 import { optimization } from '../src/bench/lib/optimization.ts';
+import type { OptimizationTier } from '../src/bench/types.ts';
 
 // The workload has a TurboFan entry while the sampling frame starts in Maglev.
 vi.mock('../src/bench/lib/optimization.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/bench/lib/optimization.ts')>()),
   optimization: {
     tier: () => 'TurboFan',
+    shouldWaitForPromotion: (tier: OptimizationTier | undefined, requested: boolean) =>
+      requested && tier === 'Maglev',
     turboFan: { prepare: () => false, compile: () => true },
     frame: "$now() >= 30_000 ? 'TurboFan' : 'Maglev'",
   },
@@ -16,6 +19,35 @@ describe('unbatched tier verification', () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
+
+  it.each([
+    { signal: true, budget: undefined, tier: 'FTL' },
+    { signal: false, budget: undefined, tier: 'DFG' },
+    { signal: true, budget: 20e6, tier: 'DFG' },
+  ])(
+    'uses a natural promotion signal of $signal with budget $budget',
+    async ({ signal, budget, tier }) => {
+      let clock = 0;
+      vi.spyOn(optimization!, 'tier').mockImplementation(() => (clock < 40e6 ? 'DFG' : 'FTL'));
+      vi.spyOn(optimization!, 'shouldWaitForPromotion').mockImplementation(
+        (current, requested) => signal && !requested && current === 'DFG'
+      );
+      const stats = await measure(() => (clock += clock < 40e6 ? 1e6 : 0.5e6), {
+        now: () => clock,
+        gc: false,
+        heap: false,
+        batch: false,
+        warmup_time: budget,
+        min_samples: 3,
+        max_samples: 3,
+        min_cpu_time: 0,
+      });
+      expect(stats.optimization?.target).toBeUndefined();
+      expect(stats.optimization?.benchmark?.[0]?.tier).toBe(tier);
+      expect(stats.samples).toEqual(Array(3).fill(tier === 'FTL' ? 0.5e6 : 1e6));
+      if (budget) expect(stats.optimization!.benchmark![0]!.time).toBe(budget);
+    }
+  );
 
   it.each`
     scenario                            | promotion   | budget       | tier          | earliest | latest

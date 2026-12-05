@@ -687,6 +687,11 @@ export async function benchFn(fn: (...args: any[]) => any, options: any = {}): P
         return resized > 0;
       };
       let settle = false;
+      const preparedWorkload = requestedTurboFan || !!deferredCompiler;
+      const promotionGrace = options.warmup_time === undefined ? opts.warmup_time : 0;
+      const naturalDeadline = promotionGrace ? now() + promotionGrace : warmup.deadline;
+      const shouldWaitForPromotion = () =>
+        optimization?.shouldWaitForPromotion?.(workload?.tier, requestedTurboFan);
       // Warm and verify the loop that records samples.
       if (warmed) {
         samplingWarmup = createWarmup(
@@ -775,15 +780,20 @@ export async function benchFn(fn: (...args: any[]) => any, options: any = {}): P
       } else if (
         !batch &&
         !opts.manual &&
-        (requestedTurboFan || deferredCompiler) &&
-        samples.length
+        samples.length &&
+        (preparedWorkload ||
+          (opts.warmup_samples > 0 && shouldWaitForPromotion() && now() < naturalDeadline))
       ) {
-        // Callees can tier up long after the workload has a TurboFan entry.
-        // Spread timing windows over the preparation budget in the recording loop.
+        // Prepared workloads need the full budget for callees to warm. A naturally
+        // optimizing workload can start recording as soon as the engine signal clears.
         const at = now();
-        const warmUntil = at + opts.warmup_time;
-        const tierDeadline = at + (options.warmup_time ?? 2 * opts.warmup_time);
-        samplingWarmup = createWarmup(warmUntil, opts.warmup_samples, at);
+        const warmUntil = preparedWorkload ? at + opts.warmup_time : at;
+        const tierDeadline = preparedWorkload ? warmUntil + promotionGrace : naturalDeadline;
+        samplingWarmup = createWarmup(
+          preparedWorkload ? warmUntil : tierDeadline,
+          opts.warmup_samples,
+          at
+        );
         warmSamples = Math.max(
           1,
           Math.ceil(opts.warmup_time / (2 * opts.warmup_samples * Math.max(single, 1)))
@@ -812,8 +822,7 @@ export async function benchFn(fn: (...args: any[]) => any, options: any = {}): P
           }
           const readyAt = now();
           workload = observeWorkload(optimization?.tier(fn), readyAt);
-          // A Maglev workload can still promote while its warmed calls are running.
-          if (requestedTurboFan && workload?.tier === 'Maglev' && readyAt < tierDeadline) {
+          if (readyAt < tierDeadline && shouldWaitForPromotion()) {
             samplingWarmup.deadline = tierDeadline;
             return false;
           }
