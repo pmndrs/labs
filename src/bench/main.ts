@@ -47,6 +47,7 @@ export class B {
   _args: Record<string, any[]> = {};
   _name: string = '';
   _group: number = 0;
+  _batch?: boolean;
   _gc = true;
   _gpu = false;
   flags: number = FLAGS;
@@ -67,6 +68,13 @@ export class B {
   /** Hand the generator a WebGPU device and let it yield passes timed on the GPU. */
   gpu(): this {
     return ((this._gpu = true), this);
+  }
+
+  /** Pin the sampling mode for every case of this benchmark. */
+  batch(enabled = true): this {
+    if (typeof enabled !== 'boolean') throw new TypeError('expected batch to be a boolean');
+    this._batch = enabled;
+    return this;
   }
 
   /** Observe GC during sampling. Heap estimation runs separately afterward. */
@@ -171,6 +179,7 @@ export class B {
     const tune = {
       $counters,
       ..._tune,
+      batch: this._batch ?? _tune.batch,
       $gpu: this._gpu,
       sample_gc: gcMode,
       // Allow browser adapters to skip collection when no native hook exists.

@@ -216,6 +216,20 @@ describe('agent output', () => {
     });
   });
 
+  it('flags different batching modes when both saved plans are available', () => {
+    const baseline = result('a', steady);
+    const candidate = result('b', steady);
+    const plan = { batch: true, batch_samples: 12, batch_unroll: 4, samples: 20 };
+    candidate.files[0].benchmarks[0].runs[0].stats!.plan = plan;
+    expect(compareJson(compare(baseline, candidate, config), config).warnings).toEqual([]);
+    baseline.files[0].benchmarks[0].runs[0].stats!.plan = { ...plan, batch: false, batch_samples: 0 };
+    const comparison = compareJson(compare(baseline, candidate, config), config);
+    expect(comparison.warnings).toEqual([
+      expect.stringContaining('parse changed from unbatched to batched'),
+    ]);
+    expect(comparison.benches[0].verdict).toBe('neutral');
+  });
+
   it('reports each bench with the same judgment as the report screen', () => {
     const passed = runJson(result('a', steady), config, true);
     expect(passed).toMatchObject({ name: 'a', saved: true, environment: { stable: true } });
