@@ -293,6 +293,58 @@ describe('sample lifecycle', () => {
     }
   );
 
+  it('runs synchronous hooks in the same turn and awaits a hook that returns a thenable', async () => {
+    let calls = 0;
+    let ready = false;
+    let cleaned = true;
+    let clock = 0;
+    const benchmark = new B('reset state', function* () {
+      yield {
+        before() {
+          expect(cleaned).toBe(true);
+          cleaned = false;
+          if (calls % 2) {
+            return {
+              then(resolve: () => void) {
+                ready = true;
+                resolve();
+              },
+            };
+          }
+          ready = true;
+          queueMicrotask(() => {
+            ready = false;
+          });
+          return calls;
+        },
+        bench() {
+          expect(ready).toBe(true);
+          calls++;
+          clock += 10;
+        },
+        after() {
+          ready = false;
+          if (calls % 2)
+            return Promise.resolve().then(() => {
+              cleaned = true;
+            });
+          cleaned = true;
+        },
+      };
+    });
+    const trial = await benchmark.run(true, {
+      now: () => clock,
+      gc: false,
+      heap: false,
+      warmup_time: 100,
+      min_samples: 4,
+      max_samples: 4,
+      min_cpu_time: 0,
+    });
+    expect(trial.runs[0].stats?.samples).toEqual([10, 10, 10, 10]);
+    expect(cleaned).toBe(true);
+  });
+
   it.each(['before', 'after'] as const)('rejects concurrent calls with %s', async (hook) => {
     const benchmark = new B('concurrent work', function* () {
       yield { [hook]: () => {}, bench: () => {}, concurrency: 2 };

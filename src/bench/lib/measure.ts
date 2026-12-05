@@ -23,6 +23,11 @@ import { computePass, freshShader, gpuDevice, meterAllocations, renderPass } fro
 import { GcObservation, GcScope } from './gc.ts';
 import { optimization, optimizationClock } from './optimization.ts';
 
+/** Let await resolve objects and functions, including thenables from other realms. */
+function canBeThenable(value: unknown): boolean {
+  return value !== null && (typeof value === 'object' || typeof value === 'function');
+}
+
 /** Range and median of the per-sample values, sorted in place. */
 function summarize(values: Float64Array): { min: number; max: number; p50: number } {
   values.sort();
@@ -259,7 +264,10 @@ export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Prom
   {
     const $p = Array.from({ length: params.length }, () => 0);
 
-    if (opts.before) await opts.before();
+    if (opts.before) {
+      const result = opts.before();
+      if (canBeThenable(result)) await result;
+    }
     for (let o = 0; o < params.length; o++) {
       $p[o] = await opts.params[o]();
     }
@@ -283,7 +291,10 @@ export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Prom
     // Manual benchmarks return durations instead of results.
     if (!opts.manual && opts.$first) await opts.$first(first);
 
-    if (opts.after) await opts.after();
+    if (opts.after) {
+      const result = opts.after();
+      if (canBeThenable(result)) await result;
+    }
 
     // Collect once before warming the workload. A collection can invalidate optimized code.
     if (opts.gc) opts.gc();
@@ -293,7 +304,10 @@ export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Prom
       let duration = 0;
       let iterations = 0;
       while (iterations < limit && now() < warmup.deadline) {
-        if (opts.before) await opts.before();
+        if (opts.before) {
+          const result = opts.before();
+          if (canBeThenable(result)) await result;
+        }
         for (let oo = 0; oo < params.length; oo++) {
           $p[oo] = await opts.params[oo]();
         }
@@ -302,7 +316,10 @@ export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Prom
         const value = async ? await fn(...$p) : fn(...$p);
         if (!opts.manual && value !== void 0) consume(value);
         duration += opts.manual ? value : now() - t0;
-        if (opts.after) await opts.after();
+        if (opts.after) {
+          const result = opts.after();
+          if (canBeThenable(result)) await result;
+        }
         iterations++;
       }
       if (iterations) recordWarmup(warmup, duration, iterations, opts, now());
@@ -438,7 +455,9 @@ export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Prom
           ).join('\n')}
         }
       `;
-    const prepare = opts.before ? `await $before();\n${prepareParams}` : prepareParams;
+    const hook = (name: 'before' | 'after') =>
+      opts[name] ? `{ const result = $${name}(); if ($canBeThenable(result)) await result; }` : '';
+    const prepare = `${hook('before')}\n${prepareParams}`;
     const body = `
     ${!opts.manual ? '' : 'let t2 = 0;'}
     ${
@@ -459,9 +478,9 @@ export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Prom
     const samples = createSamples(opts.max_samples);
     const observation = new GcScope(observer);
     const awaitGcOutsideLoop = !opts.heap;
-    const after = !opts.after ? '' : 'await $after();';
+    const after = hook('after');
     // Run each sample's hook before the next sample, or after the final tier check.
-    const afterSample = opts.after ? 'if (_ > 0) await $after();' : '';
+    const afterSample = after ? `if (_ > 0) ${after}` : '';
     const warmed =
       batch &&
       opts.warmup_samples > 0 &&
@@ -506,6 +525,7 @@ export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Prom
       '$consume',
       '$before',
       '$after',
+      '$canBeThenable',
       '$summary',
       '$observation',
       '$samples',
@@ -623,6 +643,7 @@ export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Prom
         consume,
         opts.before,
         opts.after,
+        canBeThenable,
         summarize,
         observation,
         samples,
