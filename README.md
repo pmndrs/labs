@@ -235,39 +235,38 @@ While Apple Silicon is relatively stable, there isn't much that can be done to c
 
 Linux gives the most controls getting the best possible environment for testing. [See this LLVM guide for specifics.](https://llvm.org/docs/Benchmarking.html#linux)
 
+## API
+
+Add `"bench": "labs"` to the scripts in your `package.json` to use `pnpm bench`. Runs save their results by default.
+
+```sh
+pnpm bench                       # Run all benchmarks
+pnpm bench vec3 "@stress"        # Filter by file name and tag
+pnpm bench --baseline -n before  # Save a baseline named "before"
+pnpm bench --compare             # Run again and compare with the baseline
+```
+
+<details>
+<summary>More run options and saved results</summary>
+
+| Option                              | Use                                                                                                           |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `--filter <text>`                   | Select benchmarks by group or bench name.                                                                     |
+| `--no-save`                         | Run without saving a result.                                                                                  |
+| `--blocks <n>`                      | Set the number of fresh-process blocks per benchmark.                                                         |
+| `--against <revision or directory>` | Compare the working tree with a revision or checkout. Add `--candidate <directory>` to compare two checkouts. |
+| `-m <message>`                      | Add a description to the result.                                                                              |
+| `--force`                           | Overwrite an existing named result without prompting.                                                         |
+| `--help`                            | List all commands, options, and shortcuts.                                                                    |
+
+Labs saves each result in `.labs/results/<name>.json` relative to the config file by default. In a Git repository, the name uses the short commit hash, with `-dirty` for uncommitted changes and a suffix such as `-2` for repeat runs. Outside Git, Labs uses a timestamp.
+
+</details>
+
 ---
 
 > [!CAUTION]
 > Below are AI generated docs that will get edited eventually. For now it lives here as notes.
-
-## API
-
-Every run saves results by default, named after the current commit (`abc1234`, with `-dirty` when the tree has uncommitted changes, and a counter for repeat runs: `abc1234-2`). Outside a git repo, names fall back to a timestamp. Each result also records the commit, branch, and dirty state it was produced from. `bench run` is an alias for `bench`; pass `--no-save` to execute without saving.
-
-```sh
-pnpm bench                              # run all, save named after the current commit
-pnpm bench "relation"                   # partial match on file name, save
-pnpm bench "relation churn"             # separator-agnostic match, save
-pnpm bench "@relation"                  # filter by tag, save
-pnpm bench churn @relation              # name + tag combined, save
-pnpm bench --filter "wildcard"          # filter by group or bench name, save
-pnpm bench churn -F "wildcard"          # file + bench name combined, save
-pnpm bench --help                       # show usage
-pnpm bench -n "v1.2.0"                 # save with explicit name (prompts if it exists)
-pnpm bench -n "v1.2.0" -f              # overwrite existing without prompting
-pnpm bench -n "v1.2.0" --force         # same as -f
-pnpm bench -n "v1.2.0" -m "refactor"   # save with name and description
-pnpm bench --baseline                   # save and set as baseline
-pnpm bench -b                           # shorthand for --baseline
-pnpm bench -n "v1.2.0" -b              # save with name and set as baseline
-pnpm bench --compare                    # save, then compare vs baseline
-pnpm bench --blocks 12                  # save with 12 fresh-process blocks per benchmark
-pnpm bench --against main               # run the working tree and main interleaved, save both, compare
-pnpm bench --against ../a --candidate ../b  # run two existing checkouts interleaved and compare
-pnpm bench -c                           # shorthand for --compare
-```
-
-Results are saved to `<benchDir>/.labs/results/<name>.json` and include hardware metadata (CPU, arch, runtime) for like-for-like comparisons.
 
 ## Running without saving
 
