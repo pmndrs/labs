@@ -231,6 +231,8 @@ export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Prom
 
   const now: () => number = opts.now;
   const consume = opts.$consume ?? do_not_optimize;
+  // Chrome verifies trace coverage with the initial collection. Mark sampling only after warmup.
+  const observer = opts.sample_gc && !hasHooks ? await GcObservation.create() : undefined;
   const started = now();
   let warmup = createWarmup(
     started + opts.warmup_time,
@@ -242,6 +244,7 @@ export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Prom
   const params: string[] = Object.keys(opts.params);
   let workload: OptimizationSample | null = null;
   const compiler = optimization?.turboFan;
+  let deferredCompiler: typeof compiler;
   let verifiedTurboFan = false;
   let requestedTurboFan = false;
   let observeWorkload: ReturnType<typeof optimizationClock>;
@@ -275,6 +278,8 @@ export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Prom
 
     if (opts.after) await opts.after();
 
+    // Collect once before warming the workload. A collection can invalidate optimized code.
+    if (opts.gc) opts.gc();
     recordWarmup(warmup, opts.manual ? (first as number) : t1 - t0, 1, opts, now());
     workload = observeWorkload(optimization?.tier(fn), now());
     async function warmCalls(limit: number) {
@@ -323,7 +328,9 @@ export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Prom
       // A replayed block makes the calls the pilot made to estimate its batch
       if (!hasHooks && opts.batch_samples && now() < warmup.deadline)
         await warmCalls(batchSize(opts, single));
-      if (compiler?.compile(fn)) {
+      // Give V8 feedback from the body and its hooks before it chooses what to inline.
+      if (hasHooks) deferredCompiler = compiler;
+      else if (compiler?.compile(fn)) {
         requestedTurboFan = true;
         await warmCalls(1);
         single = (await warmCalls(1)) ?? warmup.single;
@@ -443,8 +450,6 @@ export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Prom
   `;
     const collect = !!(opts.gc && !opts.gc.fallback);
     const samples = createSamples(opts.max_samples);
-    // Block-wide observation would count collections during the hooks.
-    const observer = opts.sample_gc && !hasHooks ? await GcObservation.create() : undefined;
     const observation = new GcScope(observer);
     const awaitGcOutsideLoop = !opts.heap;
     const after = !opts.after ? '' : 'await $after();';
@@ -475,6 +480,8 @@ export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Prom
     }
     let benchmarkEnd: OptimizationTier | null = null;
     const entry = {
+      // V8 can invalidate the compiled loop if GC clears its warmup call target.
+      settle: undefined as ((duration: number, count: number) => boolean | null) | undefined,
       tier: undefined as OptimizationTier | undefined,
       at: 0,
       finish(harnessTier?: OptimizationTier) {
@@ -483,6 +490,7 @@ export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Prom
       },
     };
 
+    const initCounters = opts.$counters ? 'try { $counters.init(); _hc = true; } catch {}' : '';
     const loop: (...args: any[]) => Promise<any> = new AsyncFunction(
       '$fn',
       '$gc',
@@ -509,7 +517,7 @@ export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Prom
       `
     ${opts.warmup_samples > 0 && optimization?.frame ? `$entry.tier = ${optimization.frame}; $entry.at = $now();` : ''}
     ${!opts.$counters ? '' : 'let _hc = false;'}
-    ${!opts.$counters ? '' : 'try { $counters.init(); _hc = true; } catch {}'}
+    ${initCounters ? `if (!$settle) ${initCounters}` : ''}
 
     let _ = 0; let t = 0;
 
@@ -527,12 +535,13 @@ export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Prom
       if (atLimit && !$settle) break;
       ${afterSample}
       if (atLimit || ($settle && $now() >= $warmUntil)) {
-        const settled = $settle(t / _);
+        const settled = $entry.settle(t / _, _);
         if (settled === null) return;
         if (settled) {
           $minSamples = $recordSamples;
           $minTime = $recordTime;
-          $settle = null;
+          $settle = false;
+          ${initCounters}
         }
         ${optimization?.frame ? `$entry.tier = ${optimization.frame}; $entry.at = $now();` : ''}
         _ = 0; t = 0;
@@ -592,11 +601,12 @@ export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Prom
     // engine reports no tier for one.
     const deopts = optimization?.tier(fn) ? watchDeopts?.(batch ? [fn, loop] : [fn]) : undefined;
     let samplingWarmup = warmup;
+    let warmSamples = opts.warmup_samples;
 
     const run = (
       warm: boolean,
       minSamples = warm ? opts.warmup_samples : opts.min_samples,
-      settle?: (duration: number) => boolean | null
+      settle = false
     ) =>
       loop(
         fn,
@@ -612,7 +622,7 @@ export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Prom
         observation,
         samples,
         summarizeSamples,
-        settle && !warm ? opts.warmup_samples : minSamples,
+        settle && !warm ? warmSamples : minSamples,
         warm || settle ? 0 : opts.min_cpu_time,
         warm,
         entry,
@@ -643,7 +653,7 @@ export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Prom
         if (resizable && pass < opts.batch_floor && size > batchSamples) resized = size;
         return resized > 0;
       };
-      let settle: Parameters<typeof run>[2];
+      let settle = false;
       // Warm and verify the loop that records samples.
       if (warmed) {
         samplingWarmup = createWarmup(
@@ -668,7 +678,8 @@ export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Prom
           await run(true, 1);
         harness = readHarness();
         let priming = true;
-        settle = (pass) => {
+        settle = true;
+        entry.settle = (pass) => {
           if (priming) {
             priming = false;
             return true;
@@ -695,17 +706,13 @@ export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Prom
             const tier = readBenchmark(at)?.tier;
             if (!tier || (requestedTurboFan && tier !== 'TurboFan')) return false;
           }
-          if (opts.gc) opts.gc();
-          workload = observeWorkload(optimization?.tier(fn), now());
-          if (requestedTurboFan && workload?.tier !== 'TurboFan' && now() < samplingWarmup.deadline)
-            return false;
           deopts?.start();
           observation.start();
           return true;
         };
         // Keep the diagnostic callback out of the sampling loop's compiled body.
-        never_optimize(settle);
-        dollar_vm?.noInline(settle);
+        never_optimize(entry.settle);
+        dollar_vm?.noInline(entry.settle);
         // Prime the recording transition without executing benchmark calls.
         await run(true, 0, settle);
         harness = readHarness();
@@ -714,45 +721,66 @@ export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Prom
           harness = readHarness();
           workload = observeWorkload(optimization.tier(fn), now());
           if (
+            workload?.tier === 'TurboFan' &&
             benchmarkEnd === 'TurboFan' &&
             harness?.tier === 'TurboFan' &&
             optimization.tier(loop) === 'TurboFan' &&
             !undersized(pass)
           ) {
-            if (opts.gc) opts.gc();
-            workload = observeWorkload(optimization.tier(fn), now());
-            if (workload?.tier === 'TurboFan' && optimization.tier(loop) === 'TurboFan') {
-              optimizedAt = now();
-              settle = undefined;
-              deopts?.start();
-              observation.start();
-            }
+            optimizedAt = now();
+            settle = false;
+            deopts?.start();
+            observation.start();
           }
         }
         if (settle && now() >= samplingWarmup.deadline) {
-          if (opts.gc) opts.gc();
           workload = observeWorkload(optimization?.tier(fn), now());
-          settle = undefined;
+          settle = false;
           deopts?.start();
           observation.start();
         }
-      } else {
-        if (opts.gc) opts.gc();
-        workload = observeWorkload(optimization?.tier(fn), now());
-        // A collection can invalidate prepared code before the first timed call.
-        while (
-          !batch &&
-          requestedTurboFan &&
-          workload?.tier !== 'TurboFan' &&
-          now() < warmup.deadline
-        ) {
-          await run(true, 1);
-          workload = observeWorkload(optimization?.tier(fn), now());
-          if (workload?.tier === 'TurboFan' && opts.gc) {
-            opts.gc();
-            workload = observeWorkload(optimization?.tier(fn), now());
+      } else if (
+        !batch &&
+        !opts.manual &&
+        (requestedTurboFan || deferredCompiler) &&
+        samples.length
+      ) {
+        // Callees can tier up long after the workload has a TurboFan entry.
+        // Spread timing windows over the preparation budget in the recording loop.
+        const at = now();
+        samplingWarmup = createWarmup(at + opts.warmup_time, opts.warmup_samples, at);
+        warmSamples = Math.max(
+          1,
+          Math.ceil(opts.warmup_time / (2 * opts.warmup_samples * Math.max(single, 1)))
+        );
+        let mayRecompile = verifiedTurboFan;
+        settle = true;
+        entry.settle = (_, count) => {
+          const at = now();
+          if (count) {
+            // A GC pause in one call should not hide the typical cost of a warm window.
+            const median = samples.subarray(0, count).sort()[count >> 1];
+            recordWarmup(samplingWarmup, median * count, count, opts, at);
           }
-        }
+          if (at < samplingWarmup.deadline) {
+            // A callee or a collection can invalidate the first compilation during warmup.
+            if (mayRecompile && optimization?.tier(fn) !== 'TurboFan') {
+              mayRecompile = false;
+              compiler?.compile(fn);
+              samplingWarmup = createWarmup(samplingWarmup.deadline, opts.warmup_samples, at);
+            }
+            return false;
+          }
+          if (deferredCompiler) requestedTurboFan = deferredCompiler.compile(fn);
+          const readyAt = now();
+          workload = observeWorkload(optimization?.tier(fn), readyAt);
+          benchmark = readBenchmark(readyAt);
+          deopts?.start();
+          observation.start();
+          return true;
+        };
+      } else {
+        workload = observeWorkload(optimization?.tier(fn), now());
         benchmark = readBenchmark();
         if (!opts.manual && requestedTurboFan && benchmark?.tier === 'TurboFan') optimizedAt = now();
         deopts?.start();
@@ -782,7 +810,7 @@ export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Prom
           ? {
               warmup: {
                 time: (optimizedAt || samplingWarmup.settledAt) - started,
-                phase: warmed ? ('sampling' as const) : ('workload' as const),
+                phase: samplingWarmup === warmup ? ('workload' as const) : ('sampling' as const),
               },
             }
           : {}),
