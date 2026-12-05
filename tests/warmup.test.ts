@@ -44,16 +44,13 @@ describe('adaptive warmup', () => {
     expect(settled.p50).toBe(10_000);
 
     clock = 0;
-    let warmupTime = 0;
     const unsettled = await measure(
       () => {
         clock += ++calls % 2 ? 100_000 : 200_000;
       },
       {
         now: () => clock,
-        gc: () => {
-          warmupTime = clock;
-        },
+        gc: false,
         warmup_time: 2_000_000,
         min_samples: 1,
         max_samples: 1,
@@ -62,14 +59,14 @@ describe('adaptive warmup', () => {
     );
     expect(unsettled.unsettled).toBe(true);
     expect(unsettled.warmup).toBeUndefined();
-    expect(warmupTime).toBeGreaterThanOrEqual(2_000_000);
-    expect(warmupTime).toBeLessThanOrEqual(2_200_000);
+    expect(clock - unsettled.avg).toBeGreaterThanOrEqual(2_000_000);
+    expect(clock - unsettled.avg).toBeLessThanOrEqual(2_200_000);
   });
 
   it.each([8_000, 100_000])('stops warming stable %i ns work soon after it settles', async (cost) => {
     let clock = 0;
     let calls = 0;
-    let warmupCalls = 0;
+    const collections: number[] = [];
     const stats = await measure(
       () => {
         clock += cost;
@@ -78,7 +75,7 @@ describe('adaptive warmup', () => {
       {
         now: () => clock,
         gc: () => {
-          warmupCalls = calls;
+          collections.push(calls);
         },
         min_samples: 1,
         max_samples: 1,
@@ -87,11 +84,11 @@ describe('adaptive warmup', () => {
     );
 
     // Batched work also warms the generated sampling loop, with its own settle floor
+    const warmupCalls = calls - stats.ticks;
     const floors = cost < 65_536 ? 2 : 1;
     expect(warmupCalls * cost).toBeGreaterThanOrEqual(floors * 5_000_000);
     expect(warmupCalls * cost).toBeLessThan(floors * 7_000_000);
-    // Every warm call precedes the initial collection, so only the recorded sample follows it
-    expect(calls - warmupCalls).toBe(stats.plan!.batch ? stats.plan!.batch_samples : 1);
+    expect(collections).toEqual([1]);
     expect(stats.p50).toBe(cost);
     expect(stats.plan?.batch).toBe(cost < 65_536);
   });
@@ -99,7 +96,6 @@ describe('adaptive warmup', () => {
   it('stops warmup when the first call exhausts its budget', async () => {
     let clock = 0;
     let calls = 0;
-    let warmupCalls = 0;
     const stats = await measure(
       () => {
         clock += 150_000_000;
@@ -107,22 +103,19 @@ describe('adaptive warmup', () => {
       },
       {
         now: () => clock,
-        gc: () => {
-          warmupCalls = calls;
-        },
+        gc: false,
         min_samples: 1,
         max_samples: 1,
         min_cpu_time: 0,
       }
     );
 
-    expect(warmupCalls).toBe(1);
+    expect(calls - stats.ticks).toBe(1);
     expect(stats.plan?.batch).toBe(false);
   });
 
   it('includes slow parameter and cleanup hooks in the warmup budget', async () => {
     let clock = 0;
-    let warmupTime = 0;
     let pending = false;
     await measure(
       function* () {
@@ -145,9 +138,7 @@ describe('adaptive warmup', () => {
       },
       {
         now: () => clock,
-        gc: () => {
-          warmupTime = clock;
-        },
+        gc: false,
         batch: false,
         warmup_time: 2_000_000,
         min_samples: 1,
@@ -156,27 +147,24 @@ describe('adaptive warmup', () => {
       }
     );
 
-    expect(warmupTime).toBeGreaterThanOrEqual(2_000_000);
-    expect(warmupTime).toBeLessThan(3_000_000);
+    expect(clock - 801_000).toBeGreaterThanOrEqual(2_000_000);
+    expect(clock - 801_000).toBeLessThan(3_000_000);
     expect(pending).toBe(false);
   });
 
   it('warms a fresh block before replaying an unbatched pilot plan', async () => {
     let clock = 0;
     let calls = 0;
-    let warmupCalls = 0;
     const plan: BlockPlan = { batch: false, batch_samples: 0, batch_unroll: 4, samples: 7 };
     const tune: MeasureOptions = {
       now: () => clock,
-      gc: () => {
-        warmupCalls ||= calls;
-      },
+      gc: false,
     };
     const trial = await new B('cold block', () => {
       clock += [2_000_000, 200_000, 100_000][calls++] ?? 1_000;
     }).run(true, tune, [plan]);
 
-    expect(warmupCalls).toBeGreaterThan(3);
+    expect(calls - plan.samples).toBeGreaterThan(3);
     expect(trial.runs[0].stats?.plan).toEqual(plan);
     expect(trial.runs[0].stats?.p50).toBe(1_000);
     expect(trial.runs[0].stats?.optimization?.natural).toBeUndefined();

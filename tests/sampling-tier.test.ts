@@ -13,12 +13,9 @@ vi.mock('../src/bench/lib/optimization.ts', async (importOriginal) => ({
 describe('batched tier verification', () => {
   it('stops sampling warmup at its deadline', async () => {
     let clock = 0;
-    let recordingStart = 0;
     const stats = await measure(() => (clock += 1_000), {
       now: () => clock,
-      gc: () => {
-        recordingStart = clock;
-      },
+      gc: false,
       batch: true,
       batch_samples: 1,
       warmup_samples: 5,
@@ -30,7 +27,7 @@ describe('batched tier verification', () => {
       min_cpu_time: 0,
       heap: false,
     });
-    expect(recordingStart).toBe(10_000);
+    expect(clock - stats.ticks * 1_000).toBe(10_000);
     expect(stats.samples).toEqual([1_000, 1_000]);
   });
 
@@ -41,12 +38,9 @@ describe('batched tier verification', () => {
     'resolves a stable batch within its warmup budget of $budget ns',
     async ({ budget, expected }) => {
       let clock = 0;
-      let recordingStart = 0;
       const stats = await measure(() => (clock += 1_000), {
         now: () => clock,
-        gc: () => {
-          recordingStart = clock;
-        },
+        gc: false,
         batch: true,
         batch_samples: 1,
         warmup_samples: 2,
@@ -62,11 +56,11 @@ describe('batched tier verification', () => {
       expect(stats.optimization?.benchmark?.[0]?.tier ?? null).toBe(expected);
       expect(stats.optimization?.benchmarkEnd).toEqual([expected]);
       if (expected) {
-        expect(recordingStart).toBeGreaterThanOrEqual(30_000);
-        expect(recordingStart).toBeLessThan(budget);
+        expect(clock - stats.ticks * 1_000).toBeGreaterThanOrEqual(30_000);
+        expect(clock - stats.ticks * 1_000).toBeLessThan(budget);
       } else {
-        expect(recordingStart).toBeGreaterThanOrEqual(budget);
-        expect(recordingStart).toBeLessThan(30_000);
+        expect(clock - stats.ticks * 1_000).toBeGreaterThanOrEqual(budget);
+        expect(clock - stats.ticks * 1_000).toBeLessThan(30_000);
       }
     }
   );
