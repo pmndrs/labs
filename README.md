@@ -35,21 +35,6 @@ group('array @stress', () => {
 })
 ```
 
-Yield `{ before, bench, after }` for per-call setup and cleanup. Either optional hook runs outside timing, disables batching and GC stats, and requires `concurrency: 1`. Hooks that return a promise or thenable finish before the next step. Synchronous hooks that return nothing run in the same turn. Labs warns when calls are too short for the clock.
-
-Use `.batch(false)` to time individual calls or `.batch(true)` to time groups of calls. By default, Labs chooses using the warmed call duration and clock resolution. Hooks and self-timed benches require individual calls. If two saved runs used different modes for a bench, Labs skips its timing comparison.
-
-For a fast operation that consumes its input, give each call its own input through a parameter factory. Labs prepares all inputs before it starts the batch timer. Here `0` supplies the first argument to `bench`.
-
-```ts
-bench('pop one item', function* () {
-  yield {
-    0: () => [1, 2, 3],
-    bench: (items: number[]) => items.pop(),
-  }
-}).batch(true)
-```
-
 ### Run
 
 Run your benchmarks with the `bench` command.
@@ -86,7 +71,7 @@ In an interactive terminal, a live view shows each benchmark's progress while it
 <summary>How to read the results</summary>
 
 - **⚠ UNSTABLE**: The CPU speed probes taken during the run varied more than 5%, usually from background load, efficiency cores, or throttling. Treat comparisons with other runs carefully. With `--against`, Labs checks drift between paired blocks.
-- **✓, ⚠, ✗**: A warning shows one line with the most serious problem and what to do. `likely optimized out` means the work was removed by the JIT. `results change between runs` means the output differed between fresh processes. `min detectable change ±N%` estimates the smallest change a comparison could detect from the spread of fresh-process medians. Labs shows it when it exceeds `minDelta` or when CPU warmup timings are unsettled and at least two block medians are available.
+- **✓, ⚠, ✗** indicate a pass, warning, or failure. `results change between runs` means the benchmark returned different outputs across processes. `min detectable change ±N%` estimates the smallest timing change a comparison could detect.
 - **avg, p75, p99**: Average time per iteration and the 75th and 99th percentiles. For batched work, percentiles describe batch averages rather than individual calls.
 - The heading shows sampling tiers and preparation time, using `Mixed` with warning details when outcomes differ. Yellow marks tier changes, detected deoptimization, or missed optimization targets. Detection depends on available runtime diagnostics.
 - **Histogram**: The fastest 99% of timing samples, with the minimum and upper cutoff below. Cyan marks samples below the average, yellow the average bin, and magenta samples above it.
@@ -133,24 +118,13 @@ bench --against ../wt-a --candidate ../wt-b
 
 ### Inspect
 
-> [!NOTE]
-> Inspect currently only works with V8, through the Node runtime.
-
-See how your code was compiled at runtime and use it to optimize.
+Use `bench inspect` on Node.js to see where V8 spends time, which calls it inlines, and where it discards optimized code.
 
 ```sh
 bench inspect
-# Or filter by file name and tag
-bench inspect vec3 @mytag
-# Or by group or bench name
-bench inspect --filter "normalize"
 ```
 
-Browse the findings in a full-screen view. Select a benchmark to see where the time goes, what was inlined, where objects change shape, and where optimized code was thrown away. Each finding points to a file and line.
-
-Functions created with `new Function` appear in the same report. If the generated body includes `//# sourceURL=walks/records.js`, inspect uses that name. Otherwise it labels the script with its creator and a short hash of the source. Line and column numbers refer to the generated script, including the function wrapper V8 adds.
-
-Agents are very good at this. Give one `bench inspect --json --bytecode` and let it work through the findings.
+Select a benchmark to see findings by file and line. Use `bench inspect --json --bytecode` to share them with an agent.
 
 <img src="docs/images/inspect.png" width="760" alt="Labs inspect view with a benchmark list and, for the selected bench, the tiers it reached, the calls that were inlined or refused, a megamorphic property access, and two deopts with their reasons and positions" />
 
@@ -201,17 +175,11 @@ Results show time per pass and VRAM use. See the [GPU example](examples/gpu) for
 
 ## Guarantees
 
-Labs promises to give results you can trust. To do this a number of guarantees are made when running benches.
-
-- Each bench block runs in its own isolated worker process, preventing benches in the same file from contaminating each other's JIT state, heap layout, or GC history. Reordering benches can otherwise skew results by 2x or more.
-- Each block warms up before timing. On V8, clock-timed benchmarks with per-call hooks warm up naturally before Labs requests TurboFan if the workload still needs it. Observed optimization changes are reported, and deoptimization triggers a warning without discarding samples.
-- Labs checks for possible tier promotion between warm-up windows. V8 waits in Maglev after a TurboFan request. JavaScriptCore (Bun and WebKit) waits in DFG when FTL is enabled. Batched workloads wait within the sampling loop's existing warm-up budget. Unbatched workloads can get up to 100 ms of additional untimed calls by default. An explicit `warmup_time` caps the phase.
-- Labs collects once before warming the workload. Samples then run consecutively, including natural GC. Heap diagnostics run separately afterward.
-- Every bench is run in isolated blocks that are interleaved: `A₁ B₁ C₁ → A₂ B₂ C₂ → … → A₈ B₈ C₈`. This reduces bias from gradual changes such as CPU throttling or even boosting.
-- Timing overhead is controlled. If a sample's measurement time is so fast that the overhead of the timing itself would bias the results, then it is run in a batch sized so each sample lasts about a millisecond.
-- Detect dead code elimination (DCE). If the samples measure the same as an empty function call, then we detect DCE and report it. This can be mitigated by returning a result from the yielded function.
-- Labs warns when timings vary at the end of warm-up or when the output differs between fresh processes.
-- Comparison precision is measured. When median timings vary too much across blocks to detect a `minDelta` change, a warning is given with advice: rerun on an idle machine when the CPU speed probes explain the variation, otherwise add blocks.
+- Each block of samples runs in a **fresh process**. Benchmarks in the same file take turns to reduce bias from changes in CPU speed.
+- **Warm-up and heap checks stay outside the timings.** Labs keeps every recorded sample, including calls that pause for garbage collection.
+- By default, Labs **times fast calls in batches** to reduce the overhead of reading the clock. When timing calls individually, it warns if the median is too short to measure reliably.
+- Labs warns when **warm-up timings stay unstable** or **recorded outputs differ between processes**. It also flags signs that the engine removed the work or stopped using optimized code during timing.
+- Labs reports **faster** or **slower** only when the change across fresh processes is statistically significant and reaches the configured minimum (5% by default). It flags comparisons where timing variation could hide a change of that size.
 
 ### Test correctness
 
@@ -379,6 +347,7 @@ Comparison is gated. Two runs must pass environment checks before results are sh
 **Per-benchmark eligibility and annotations:**
 
 - **Not missing** — the bench must exist in both runs. Benches present only in baseline or only in candidate are reported separately.
+- **Batching mode** must match. Labs skips the timing comparison if one run batched calls and the other timed them individually.
 - **Limited-resolution benches are annotated, not skipped** — a bench whose approximate between-block resolution is coarser than `minDelta` still gets judged because the rank test already responds to spread. Its row carries a `⚠ ~±N%` marker; a neutral result there is inconclusive at the shown resolution, not evidence of no change.
 - **Block replication** — both sides need at least two fresh-process blocks, and their combined counts must permit an exact p-value at or below `alpha`. Results saved before blocked sampling are skipped.
 
@@ -402,8 +371,6 @@ Failed checks and changed output exit with 1. With `--fail-on-slower`, a slower 
 ## Inspecting
 
 `bench inspect` runs each selected bench once with the engine's logging on and reports what the engine did with it. It takes the same filters as a run and saves nothing.
-
-By default, inspect reports where a property access saw multiple object shapes and how many it saw. Pass `--object-layouts` to record constructor and property names for those shapes. This produces larger temporary V8 logs and fills in the `layouts` arrays in JSON. Pass `--bytecode` for instruction listings. Bytecode sizes are available by default.
 
 ```sh
 pnpm bench inspect vector                  # every bench in the matching file
@@ -446,6 +413,7 @@ transform   lib/vector.ts:24:26  5%    687 B     TurboFan  0
 Inspect currently supports V8 through the Node runtime and has been run on Node 24 to 26.
 
 - The bench must be a plain JavaScript function.
+- To label code created with `new Function`, include a comment such as `//# sourceURL=walks/records.js` in the generated body.
 - `nodeFlags` must keep `--allow-natives-syntax` and have no V8 log or trace flags of your own.
 - Anything a bench prints to stdout is not shown.
 - A function shows up under `called` only if the profiler caught it running. Calls to different functions through one variable are not reported as such.
@@ -453,19 +421,21 @@ Inspect currently supports V8 through the Node runtime and has been run on Node 
 
 ## Writing a bench
 
-```ts
-import { bench, group } from 'labs'
+Yield `{ before, bench, after }` when each call needs setup or cleanup. Both hooks are optional and run outside timing. Labs waits for asynchronous hooks. Using either hook requires `concurrency: 1` and disables batching and GC stats.
 
-group('my-group @mytag', () => {
-  bench('my-bench', function* () {
-    // setup
-    yield () => {
-      const result = /* measured computation */ 1 + 1
-      return result
-    }
-    // teardown
-  })
-})
+Labs chooses whether to batch calls. Use `.batch(true)` to time calls in groups or `.batch(false)` to time them individually. Self-timed benches always run individually.
+
+When each call consumes its input, use a parameter factory. Here `0` supplies a fresh array as the first argument to each call, before the batch timer starts.
+
+```ts
+import { bench } from '@pmndrs/labs'
+
+bench('pop one item', function* () {
+  yield {
+    0: () => [1, 2, 3],
+    bench: (items: number[]) => items.pop(),
+  }
+}).batch(true)
 ```
 
 ## Your code runs as written
