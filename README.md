@@ -193,12 +193,12 @@ Results show time per pass and VRAM use. See the [GPU example](examples/gpu) for
 Labs promises to give results you can trust. To do this a number of guarantees are made when running benches.
 
 - Each bench block runs in its own isolated worker process, preventing benches in the same file from contaminating each other's JIT state, heap layout, or GC history. Reordering benches can otherwise skew results by 2x or more.
-- Each block warms up before timing. Observed optimization changes are reported, and deoptimization triggers a warning without discarding samples.
+- Each block warms up before timing. On V8, clock-timed benchmarks with per-call hooks warm up naturally before Labs requests TurboFan if the workload still needs it. Observed optimization changes are reported, and deoptimization triggers a warning without discarding samples.
 - Labs collects once before warming the workload. Samples then run consecutively, including natural GC. Heap diagnostics run separately afterward.
 - Every bench is run in isolated blocks that are interleaved: `A₁ B₁ C₁ → A₂ B₂ C₂ → … → A₈ B₈ C₈`. This reduces bias from gradual changes such as CPU throttling or even boosting.
 - Timing overhead is controlled. If a sample's measurement time is so fast that the overhead of the timing itself would bias the results, then it is run in a batch sized so each sample lasts about a millisecond.
 - Detect dead code elimination (DCE). If the samples measure the same as an empty function call, then we detect DCE and report it. This can be mitigated by returning a result from the yielded function.
-- Detect non-deterministic benches. When warmup timings never settle or the output differs between fresh processes, a warning is given.
+- Labs warns when timings vary at the end of warm-up or when the output differs between fresh processes.
 - Comparison precision is measured. When median timings vary too much across blocks to detect a `minDelta` change, a warning is given with advice: rerun on an idle machine when the CPU speed probes explain the variation, otherwise add blocks.
 
 ### Test correctness
