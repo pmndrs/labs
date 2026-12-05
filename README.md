@@ -287,30 +287,67 @@ If both 1 and 2 apply, Labs returns 1.
 
 ### Benchmarks
 
-| API                                    | Behavior                                                                                                                      |
-| -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `bench(name, fn)`                      | Time a sync or async function. The name is optional.                                                                          |
-| `bench(name, generator)`               | The generator receives `state` and yields the work to time. Setup before the yield and teardown afterward run outside timing. |
-| `bench.gpu(name, generator)`           | Use `state.device` and yield `{ compute }` or `{ render, draw }` to time a GPU pass. [GPU example](examples/gpu)              |
-| `group(name, fn)`                      | Register related benchmarks together. A group’s `@tags` apply to every benchmark inside it.                                   |
-| `.args('size', values)`                | Run one case per value. Read it with `state.get('size')` in the generator and use `$size` in the benchmark name.              |
-| `.range(name, start, end, factor)`     | Multiply a positive starting value by `factor` (greater than 1, default `8`). Includes `end`.                                 |
-| `.dense_range(name, start, end, step)` | Add a positive `step` (default `1`) from `start` through `end`.                                                               |
-| `.batch(true)`, `.batch(false)`        | Force grouped or individual timing for this benchmark. Labs chooses automatically by default.                                 |
-| `.gc(false)`                           | Disable GC observation for this benchmark.                                                                                    |
+Pass a sync or async function to measure it directly. Use a generator to prepare each case outside the timer, then yield the function to measure.
+
+```ts
+import { bench, group } from '@pmndrs/labs'
+
+group('json @parse', () => {
+  // Both benchmarks inherit the @parse tag.
+  bench('parse an object', () => JSON.parse('{"id":1}'))
+
+  bench('parse $size items', function* ({ get }) {
+    const json = JSON.stringify(Array(get('size')).fill(0)) // Prepare once per case and block
+    yield () => JSON.parse(json)
+  }).args('size', [16, 64, 256]) // Register three sizes as separate cases
+})
+```
+
+For setup and cleanup on **every call**, yield an object with hooks. In this Node.js example, only the file read is timed.
+
+```ts
+import { bench } from '@pmndrs/labs'
+import { open, type FileHandle } from 'node:fs/promises'
+
+bench('read a file', function* () {
+  let file: FileHandle
+
+  yield {
+    async before() {
+      file = await open(new URL(import.meta.url)) // Open a fresh handle before each read
+    },
+    bench: () => file.readFile(), // Timing includes the asynchronous read
+    after: () => file.close(), // Labs waits for cleanup before the next call
+  }
+})
+```
+
+Either hook is optional. Hooks require a concurrency of one and disable batching and GC observation.
 
 <details>
-<summary>What a generator can yield</summary>
+<summary>Fresh inputs, batching, and ranges</summary>
 
-| Yield                            | Behavior                                                                                                                              |
-| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `yield fn`                       | Time `fn()`. After measurement, `yield` returns the result of the first untimed call.                                                 |
-| `yield { 0: makeInput, bench }`  | Prepare the first argument outside timing for every call, including batched calls. Use `1`, `2`, etc. for further arguments.          |
-| `yield { before, bench, after }` | Run either optional hook outside timing and await async hooks. Hooks require `concurrency: 1` and disable batching and GC statistics. |
-| `yield { bench, snapshot }`      | Capture output after the first untimed call for comparison across runs. [Correctness checks](#test-correctness)                       |
-| `yield { time }`                 | Supply your own elapsed time in nanoseconds per call. Self-timed benchmarks run individually.                                         |
+For a fast operation that consumes its input, a numbered factory supplies a fresh argument for each call, even in a batch.
+
+```ts
+import { bench } from '@pmndrs/labs'
+
+bench('pop from $size items', function* ({ get }) {
+  const size = get('size')
+  yield {
+    0: () => Array(size).fill(1), // Prepare the first argument before timing
+    bench: (items: number[]) => items.pop(),
+  }
+})
+  .range('size', 2, 32, 4) // Multiply by 4 for sizes 2, 8, and 32
+  .batch(true) // Time calls in groups
+```
+
+Use `.dense_range('size', 8, 32, 8)` for evenly spaced sizes (8, 16, 24, 32). Labs chooses batching automatically unless you set it. Use `.batch(false)` to time individual calls or `.gc(false)` to turn off GC observation for one benchmark.
 
 </details>
+
+For output snapshots, see [Test correctness](#test-correctness). For GPU passes and self-timed work, see the [GPU example](examples/gpu).
 
 ### Configuration
 
