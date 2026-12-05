@@ -243,9 +243,8 @@ pnpm bench compare                 # Pick a result to compare with the baseline
 pnpm bench compare --last          # Reopen the last comparison
 pnpm bench --against main          # Benchmark the working tree against main
 
-# Inspect and automate
-pnpm bench inspect                  # Inspect how V8 compiled each benchmark
-pnpm bench --compare --json --fail-on-slower  # Compare with the baseline in CI
+# Inspect a benchmark
+pnpm bench inspect --filter normalize  # See how V8 compiled the matching code
 
 # Manage saved results
 pnpm bench list                    # Browse saved results
@@ -254,22 +253,37 @@ pnpm bench prune                   # Delete unstable results while keeping the b
 pnpm bench clear                   # Delete all saved results
 ```
 
-#### Result names and storage
+#### Result storage
 
-Labs saves results in `.labs/results/` beside the config file by default. Names use the short commit hash or, outside Git, a timestamp. Use `-n` to name a result, `-m` to describe it, and `--force` to overwrite it.
+Labs saves results beside the config file. By default, each result is named after the current Git commit, or a timestamp outside Git.
 
-#### How comparisons work
+```sh
+# Save a named run to .labs/results/trial.json with a description
+pnpm bench -n trial -m "First pass"
 
-`--against main` alternates benchmark blocks between `main` and the working tree, then saves both runs. To compare two checkouts, use `--against ../before --candidate ../after`.
+# Replace that result on a later run
+pnpm bench -n trial --force
+```
 
-Saved runs must match on CPU model, architecture, and runtime. Labs skips timing verdicts when batching or GC observation differs, or when there are too few blocks. [Reading a comparison](#compare)
+#### JSON
 
-#### JSON output and exit codes
+Runs, comparisons, and inspections can write a JSON report to stdout. Other messages go to stderr.
 
-`--json` writes run, comparison, and inspection reports to stdout. Other messages go to stderr. Read `status` for each benchmark in a run and `verdict` for each comparison.
+```sh
+# Save a report with a status for each benchmark
+pnpm --silent bench --json > run.json
 
-- `1` — A check failed, output changed, or `--fail-on-slower` detected a slowdown.
-- `2` — With `--fail-on-slower`, a comparison was inconclusive or skipped, or the candidate run was unstable. Code `1` takes precedence.
+# Compare two saved runs and fail CI on a slowdown
+pnpm --silent bench compare before after --json --fail-on-slower > comparison.json
+```
+
+| Exit code | Default comparison                        | With slowdown checks in CI                                                   |
+| --------- | ----------------------------------------- | ---------------------------------------------------------------------------- |
+| 0         | Comparison completed successfully.        | All checks passed.                                                           |
+| 1         | A benchmark failed or its output changed. | A failure, changed output, or slowdown.                                      |
+| 2         | —                                         | A comparison was skipped or inconclusive, or the candidate run was unstable. |
+
+If both 1 and 2 apply, Labs returns 1.
 
 ### Benchmarks
 
