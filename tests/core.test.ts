@@ -60,7 +60,7 @@ describe('measuring work', () => {
   });
 
   it('sizes batches so each sample lasts about a millisecond', async () => {
-    const stats = await measure(busy(40), fast);
+    const stats = await measure(busy(40), { ...fast, batch: true });
 
     expect(stats.plan?.batch).toBe(true);
     const sampleNs = stats.plan!.batch_samples * 40_000;

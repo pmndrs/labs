@@ -220,7 +220,12 @@ export async function benchGenerator(gen: (...args: any[]) => any, opts: any = {
  * returned stats.
  */
 export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Promise<Stats> {
-  defaults(opts);
+  defaults(
+    opts,
+    (opts.now ?? runtimeNow) === runtimeNow && opts.batch_threshold === undefined
+      ? calibrateClock()
+      : undefined
+  );
   if (opts.before && 'function' !== typeof opts.before)
     throw new TypeError('expected before to be a function');
   if (opts.after && 'function' !== typeof opts.after)
@@ -228,6 +233,9 @@ export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Prom
   const hasHooks = !!(opts.before || opts.after);
   if (hasHooks && opts.concurrency !== 1)
     throw new TypeError('expected concurrency: 1 with before or after hooks');
+
+  if (opts.batch === true && (hasHooks || opts.manual))
+    throw new TypeError('batching requires a clock-timed benchmark without per-call hooks');
 
   const now: () => number = opts.now;
   const consume = opts.$consume ?? do_not_optimize;
@@ -299,7 +307,6 @@ export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Prom
       }
       if (iterations) recordWarmup(warmup, duration, iterations, opts, now());
       workload = observeWorkload(optimization?.tier(fn), now());
-      return iterations ? duration / iterations : undefined;
     }
     const prepared =
       opts.warmup_samples > 0 &&
@@ -330,7 +337,10 @@ export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Prom
       if (compiler?.compile(fn)) {
         requestedTurboFan = true;
         await warmCalls(1);
-        single = (await warmCalls(1)) ?? warmup.single;
+        // Use the median of warmed windows for the pilot and the same preparation on replay.
+        for (let i = 0; i < opts.warmup_samples && now() < warmup.deadline; i++)
+          await warmCalls(warmup.iterations);
+        single = warmup.single;
         verifiedTurboFan = optimization?.tier(fn) === 'TurboFan';
       }
       if (!verifiedTurboFan) {
@@ -775,7 +785,7 @@ export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Prom
         benchmark = readBenchmark(entry.at);
       }
       const clockFloor =
-        hasHooks && !opts.manual
+        !batch && !opts.manual
           ? (opts.batch_floor ?? (now === runtimeNow ? calibrateClock().batch_floor : undefined))
           : undefined;
       const measured = {

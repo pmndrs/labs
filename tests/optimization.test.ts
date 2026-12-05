@@ -375,6 +375,28 @@ describe('observed optimization tiers', () => {
     }
   );
 
+  it('keeps one slow call after compilation from switching the pilot to single calls', () => {
+    const output = spawnSync(
+      process.execPath,
+      [
+        '--allow-natives-syntax',
+        '--input-type=module',
+        '--eval',
+        `import { measure } from ${JSON.stringify(new URL('../src/bench/lib/measure.ts', import.meta.url).href)};
+      let clock = 0, compiled = 0;
+      function work() { clock += %CurrentFrameIsTurbofan() && ++compiled === 2 ? 90_000 : 40_000; }
+      const stats = await measure(work, {
+        now: () => clock, batch_threshold: 65_536, gc: false, heap: false,
+        min_samples: 4, max_samples: 4, min_cpu_time: 0,
+      });
+      console.log(JSON.stringify({ batch: stats.plan.batch, samples: stats.samples }));`,
+      ],
+      { encoding: 'utf8', timeout: 30_000 }
+    );
+    expect(output.status, output.stderr).toBe(0);
+    expect(JSON.parse(output.stdout)).toEqual({ batch: true, samples: Array(4).fill(40_000) });
+  });
+
   it('warms unbatched calls past a slow plateau even with a TurboFan entry', () => {
     const output = spawnSync(
       process.execPath,

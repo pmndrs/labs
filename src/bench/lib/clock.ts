@@ -21,7 +21,7 @@ export function calibrateClock(
   if (!Number.isFinite(resolution)) throw new Error('Benchmark clock did not advance');
   const window = Math.max(1, Math.round(resolution)) * 200;
   return {
-    batch_threshold: Math.max(tuning.batch_threshold, window),
+    batch_threshold: window,
     batch_duration: Math.max(tuning.batch_duration, window),
     // Batch sizing assumes a call costs at least a nanosecond
     batch_max: Math.max(tuning.batch_max, window),
