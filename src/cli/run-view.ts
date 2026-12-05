@@ -66,6 +66,7 @@ export function runStatus(
     | 'nondeterministic'
     | 'unsettled'
     | 'gpu-clock'
+    | 'clock-resolution'
     | 'mixed-tiers'
     | 'deoptimized'
     | 'tier-drop'

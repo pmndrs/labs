@@ -35,7 +35,7 @@ group('array @stress', () => {
 })
 ```
 
-Yield `{ before, bench, after }` for per-call setup and cleanup. Both hooks are optional and awaited outside the timed call. Either hook disables batching and requires `concurrency: 1`.
+Yield `{ before, bench, after }` for per-call setup and cleanup. Either optional hook runs outside timing, disables batching and GC stats, and requires `concurrency: 1`. Labs warns when calls are too short for the clock.
 
 ### Run
 

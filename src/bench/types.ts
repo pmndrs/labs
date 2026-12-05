@@ -163,6 +163,8 @@ export interface Stats {
   snapshot?: Snapshot;
   unsettled?: boolean;
   varyingOutput?: boolean;
+  /** Calibrated minimum in ns for unbatched samples when a block's median falls below it. */
+  clockFloor?: number;
   optimization?: OptimizationStats;
   /** Elapsed ns until optimization was verified or warmup timings agreed. */
   warmup?: {

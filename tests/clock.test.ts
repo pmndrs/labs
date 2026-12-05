@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { measure } from '../src/bench/index.ts';
+import { B, measure } from '../src/bench/index.ts';
 import { calibrateClock } from '../src/bench/lib/clock.ts';
+import { runStatus } from '../src/cli/run-view.ts';
 import { classify } from '../src/stats.ts';
+import { trimStats } from '../src/store.ts';
 
 describe('clock-aware browser sampling', () => {
   it('preserves effect size across a 5 microsecond timer', async () => {
@@ -46,5 +48,38 @@ describe('clock-aware browser sampling', () => {
       warmup_window: 20e6,
     });
     expect(() => calibrateClock(() => 0)).toThrow('clock did not advance');
+  });
+
+  it.each([2_000, 750_000])('reports clock limits for a %i ns body with a hook', async (duration) => {
+    let probe = 0;
+    let elapsed = 0;
+    const clock = calibrateClock(() => Math.floor(++probe / 10) * 5_000);
+    const benchmark = new B('hooked bench', function* () {
+      yield {
+        before: () => (elapsed += 1_000_000),
+        bench: () => (elapsed += duration),
+      };
+    });
+    const trial = await benchmark.run(true, {
+      ...clock,
+      now: () => Math.floor(elapsed / 5_000) * 5_000,
+      gc: false,
+      heap: false,
+      warmup_samples: 0,
+      min_samples: 4,
+      min_cpu_time: 0,
+    });
+    const [run] = trial.runs;
+    const saved = trimStats(run.stats!);
+    const status = runStatus(trial, { ...run, stats: saved }, { fn_gc: { avg: 5_000 } }, 0.05);
+
+    expect(saved.plan?.batch).toBe(false);
+    expect(saved.samples).toHaveLength(4);
+    if (duration < clock.batch_floor!) {
+      expect(status.problem).toBe('clock-resolution');
+      expect(status.message).toContain('500.00 µs');
+    } else {
+      expect(status.symbol).toBe('✓');
+    }
   });
 });

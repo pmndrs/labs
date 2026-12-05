@@ -2,7 +2,6 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { performance, PerformanceObserver, type PerformanceEntry } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { measure } from '../src/bench/index.ts';
@@ -81,60 +80,33 @@ describe('observed GC', () => {
     expect(gc.timed).toBeCloseTo(stats.avg * stats.ticks, 3);
   });
 
-  it('bounds timed GC when after hooks also collect outside the timed calls', async () => {
-    const entries: PerformanceEntry[] = [];
-    const windows: Array<[number, number]> = [];
-    const observer = new PerformanceObserver((list) => entries.push(...list.getEntries()));
-    observer.observe({ entryTypes: ['gc'] });
-    try {
+  it.each(['before', 'after'] as const)(
+    'omits GC stats when %s can collect outside the timed calls',
+    async (hook) => {
+      let bytes = 0;
       const stats = await measure(
         function* () {
           yield {
+            [hook]: () => globalThis.gc!(),
             bench: () => {
-              const start = performance.now();
-              globalThis.gc!();
-              windows.push([start, performance.now()]);
+              bytes += 16;
             },
-            after: () => globalThis.gc!(),
           };
         },
         {
           sample_gc: true,
-          heap: false,
+          heap: () => bytes,
           warmup_samples: 0,
-          batch: false,
           min_samples: 3,
           max_samples: 3,
           min_cpu_time: 0,
         }
       );
-      const gc = stats.gc as GcStats;
-      const timedGc = windows
-        .slice(1)
-        .reduce(
-          (sum, [start, end]) =>
-            sum +
-            entries.reduce(
-              (duration, entry) =>
-                duration +
-                Math.max(
-                  0,
-                  Math.min(end, entry.startTime + entry.duration) - Math.max(start, entry.startTime)
-                ) *
-                  1e6,
-              0
-            ),
-          0
-        );
-      expect(gc.count).toBe(6);
-      expect(timedGc).toBeGreaterThan(0);
-      expect(gc.total).toBeGreaterThan(timedGc);
-      expect(gc.overlap!.min).toBeLessThanOrEqual(timedGc);
-      expect(gc.overlap!.max).toBeGreaterThanOrEqual(timedGc);
-    } finally {
-      observer.disconnect();
+      expect(stats.ticks).toBe(3);
+      expect(stats.gc).toBeUndefined();
+      expect(stats.heap).toEqual({ min: 16, max: 16, p50: 16 });
     }
-  });
+  );
 
   it('keeps slow samples in the average and recorded timed duration', async () => {
     let clock = 0;
@@ -159,33 +131,6 @@ describe('observed GC', () => {
     expect(stats.avg).toBe(119 / 20);
     expect(stats.gc).toMatchObject({ timed: 119, iterations: 20 });
     expect((stats.gc as GcStats).overlap).toBeUndefined();
-  });
-
-  it('allows zero timed GC when collections occur only in cleanup', async () => {
-    const stats = await measure(
-      function* () {
-        yield {
-          bench: () => {
-            const end = performance.now() + 0.1;
-            while (performance.now() < end) {}
-          },
-          after: () => globalThis.gc!(),
-        };
-      },
-      {
-        sample_gc: true,
-        heap: false,
-        warmup_time: 0,
-        batch: false,
-        min_samples: 3,
-        max_samples: 3,
-        min_cpu_time: 0,
-      }
-    );
-    const gc = stats.gc as GcStats;
-    expect(gc.count).toBe(3);
-    expect(gc.overlap!.min).toBe(0);
-    expect(gc.overlap!.max).toBeLessThanOrEqual(gc.timed);
   });
 
   it('pools observed totals across fresh process blocks', () => {

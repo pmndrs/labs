@@ -36,6 +36,7 @@ export interface SavedStats {
   snapshot?: Snapshot;
   unsettled?: boolean;
   varyingOutput?: boolean;
+  clockFloor?: Stats['clockFloor'];
   optimization?: Stats['optimization'];
   warmup?: Stats['warmup'];
   blocks?: {
@@ -392,6 +393,7 @@ export function trimStats(stats: Stats): SavedStats {
     ...(stats.snapshot !== undefined ? { snapshot: stats.snapshot } : {}),
     ...(stats.unsettled ? { unsettled: true } : {}),
     ...(stats.varyingOutput ? { varyingOutput: true } : {}),
+    ...(stats.clockFloor !== undefined ? { clockFloor: stats.clockFloor } : {}),
     ...(stats.optimization ? { optimization: stats.optimization } : {}),
     ...(stats.warmup ? { warmup: stats.warmup } : {}),
     ...(stats.vram !== undefined ? { vram: stats.vram } : {}),

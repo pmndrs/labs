@@ -16,6 +16,7 @@ import {
 } from './runtime.ts';
 import { toSnapshot } from './snapshot.ts';
 import { batchSize, defaults } from './constants.ts';
+import { calibrateClock } from './clock.ts';
 import { createWarmup, isWarmupDone, isWarmupUnsettled, recordWarmup } from './warmup.ts';
 import { memoryPass } from './memory.ts';
 import { computePass, freshShader, gpuDevice, meterAllocations, renderPass } from './gpu.ts';
@@ -442,7 +443,8 @@ export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Prom
   `;
     const collect = !!(opts.gc && !opts.gc.fallback);
     const samples = createSamples(opts.max_samples);
-    const observer = opts.sample_gc ? await GcObservation.create() : undefined;
+    // Block-wide observation would count collections during the hooks.
+    const observer = opts.sample_gc && !hasHooks ? await GcObservation.create() : undefined;
     const observation = new GcScope(observer);
     const awaitGcOutsideLoop = !opts.heap;
     const after = !opts.after ? '' : 'await $after();';
@@ -767,9 +769,14 @@ export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Prom
         harness = readHarness();
         benchmark = readBenchmark(entry.at);
       }
+      const clockFloor =
+        hasHooks && !opts.manual
+          ? (opts.batch_floor ?? (now === runtimeNow ? calibrateClock().batch_floor : undefined))
+          : undefined;
       const measured = {
         kind: 'fn' as const,
         debug: loop.toString(),
+        ...(clockFloor !== undefined && recorded.p50 < clockFloor ? { clockFloor } : {}),
         ...(!optimizedAt && isWarmupUnsettled(samplingWarmup, opts) ? { unsettled: true } : {}),
         ...(optimizedAt || samplingWarmup.settledAt
           ? {
