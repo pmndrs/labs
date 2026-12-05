@@ -256,30 +256,22 @@ pnpm bench prune                   # Delete unstable results while keeping the b
 pnpm bench clear                   # Delete all saved results
 ```
 
-<details>
-<summary>Result names and storage</summary>
+#### Result names and storage
 
-By default, results are saved in `.labs/results/` beside the config file. Names use the short Git commit hash, with `-dirty` for uncommitted changes and a suffix such as `-2` for repeat runs. Outside Git, Labs uses a timestamp. Use `-n` to choose a name, `-m` to add a description, and `--force` to overwrite an existing result.
+Labs saves results in `.labs/results/` beside the config file by default. Names use the short commit hash or, outside Git, a timestamp. Use `-n` to name a result, `-m` to describe it, and `--force` to overwrite it.
 
-</details>
+#### How comparisons work
 
-<details>
-<summary>How comparisons work</summary>
+`--against main` alternates benchmark blocks between `main` and the working tree, then saves both runs. To compare two checkouts, use `--against ../before --candidate ../after`.
 
-`--against` runs both versions in alternating blocks and saves both results. It accepts a Git revision or checkout directory. To compare two existing checkouts, use `--against ../before --candidate ../after`.
+Saved runs must match on CPU model, architecture, and runtime. Labs skips timing verdicts when batching or GC observation differs, or when there are too few blocks. [Reading a comparison](#compare)
 
-Saved runs must match on CPU model, architecture, and runtime. Labs skips a benchmark’s timing comparison if batching or GC observation differed between runs, or if there were too few blocks for a verdict. Use `--blocks` to change the number of blocks per benchmark. See [how to read a comparison](#compare).
+#### JSON output and exit codes
 
-</details>
+`--json` writes run, comparison, and inspection reports to stdout. Other messages go to stderr. Read `status` for each benchmark in a run and `verdict` for each comparison.
 
-<details>
-<summary>JSON output and exit codes</summary>
-
-Use `--json` with a run, comparison, or inspection to write the report to stdout. Other messages go to stderr. Each benchmark in a run has a `status` of `passed`, `warning`, or `failed`. Comparisons report a `verdict` for each benchmark. In scripts, pass result names explicitly to commands that would otherwise open a picker.
-
-Failed checks and changed output exit with code 1. With `--fail-on-slower`, a slowdown also exits with 1. If those checks pass, the flag returns 2 for an inconclusive or skipped comparison or an unstable candidate run.
-
-</details>
+- `1` — A check failed, output changed, or `--fail-on-slower` detected a slowdown.
+- `2` — With `--fail-on-slower`, a comparison was inconclusive or skipped, or the candidate run was unstable. Code `1` takes precedence.
 
 ### Writing benchmarks
 
