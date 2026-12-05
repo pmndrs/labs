@@ -126,7 +126,12 @@ export function runStatus(
       advice: 'make the work deterministic',
     };
   if (stats.kind !== 'gpu' && stats.unsettled)
-    return { symbol: '⚠', problem: 'unsettled', message: 'warmup never settled', advice: '' };
+    return {
+      symbol: '⚠',
+      problem: 'unsettled',
+      message: 'timings varied at the end of warm-up',
+      advice: '',
+    };
   const medians = stats.blocks?.medians ?? [];
   const resolution = comparisonResolution(medians);
   if (medians.length >= 2 && resolution > minDelta) {

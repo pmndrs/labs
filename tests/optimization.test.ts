@@ -114,7 +114,7 @@ describe('observed optimization tiers', () => {
         '--input-type=module',
         '--eval',
         `import { measure } from ${JSON.stringify(new URL('../src/bench/lib/measure.ts', import.meta.url).href)};
-      let clock = 0, calls = 0, warmupCalls = 0;
+      let clock = 0, calls = 0;
       async function work() {
         clock += calls === 0 ? 1e6 : 150e6;
         calls++;
@@ -124,9 +124,9 @@ describe('observed optimization tiers', () => {
         batch: false, heap: false, min_samples: 1, max_samples: 1, min_cpu_time: 0,
         warmup_time: ${enabled ? 100e6 : 0}, warmup_samples: ${enabled ? 1 : 0},
         warmup_window: 1, warmup_settle: 0,
-        now: () => clock, gc: () => { warmupCalls = calls; },
+        now: () => clock, gc: false,
       });
-      console.log(JSON.stringify({ warmupCalls, samples: stats.samples }));`,
+      console.log(JSON.stringify({ warmupCalls: calls - stats.ticks, samples: stats.samples }));`,
       ],
       { encoding: 'utf8', timeout: 30_000 }
     );
@@ -145,7 +145,7 @@ describe('observed optimization tiers', () => {
         '--input-type=module',
         '--eval',
         `import { measure } from ${JSON.stringify(new URL('../src/bench/lib/measure.ts', import.meta.url).href)};
-      let clock = 0, preparedAt = 0, calls = 0;
+      let clock = 0, calls = 0;
       const stats = await measure(function* () {
         yield { time: async () => {
           clock += 100000;
@@ -153,11 +153,11 @@ describe('observed optimization tiers', () => {
           return ${stable ? 'clock < 50e6 &&' : ''} calls % 2 ? 300000 : 100000;
         } };
       }, {
-        now: () => clock, gc: () => { preparedAt = clock; }, heap: false,
+        now: () => clock, gc: false, heap: false,
         warmup_settle: 50e6, warmup_time: 100e6,
         min_samples: 10, max_samples: 10, min_cpu_time: 0,
       });
-      console.log(JSON.stringify({ preparedAt, stats }));`,
+      console.log(JSON.stringify({ preparedAt: clock - stats.ticks * 100000, stats }));`,
       ],
       { encoding: 'utf8', timeout: 30_000 }
     );
@@ -245,6 +245,46 @@ describe('observed optimization tiers', () => {
       expect(stats!.optimization!.deoptimized).toEqual([false, false]);
   });
 
+  it('keeps the batched sampling loop optimized across a collection', () => {
+    project = mkdtempSync(join(tmpdir(), 'labs-sampling-gc-'));
+    const output = spawnSync(
+      process.execPath,
+      [
+        '--allow-natives-syntax',
+        '--expose-gc',
+        '--no-concurrent-recompilation',
+        '--log-code',
+        '--log-deopt',
+        '--no-log-source-code',
+        '--logfile=case-code.log',
+        '--redirect-code-traces',
+        '--redirect-code-traces-to=trace.txt',
+        '--input-type=module',
+        '--eval',
+        `import { measure } from ${JSON.stringify(new URL('../src/bench/lib/measure.ts', import.meta.url).href)};
+      import { markNodeDeopts } from ${JSON.stringify(new URL('../src/bench/node-deopts.ts', import.meta.url).href)};
+      let recording = false, calls = 0;
+      function collect() { if (recording && ++calls === 40) globalThis.gc(); }
+      %NeverOptimizeFunction(collect);
+      function work() { collect(); return 42; }
+      const watch = markNodeDeopts();
+      const stats = await measure(work, {
+        batch: true, batch_samples: 4, heap: false, min_samples: 64, max_samples: 64, min_cpu_time: 0,
+        $deopts(functions) {
+          const marks = watch(functions);
+          return { ...marks, start() { marks.start(); recording = true; } };
+        },
+      });
+      console.log(JSON.stringify({ calls, window: stats.optimization.window }));`,
+      ],
+      { cwd: project, encoding: 'utf8', timeout: 30_000 }
+    );
+    expect(output.status, output.stderr).toBe(0);
+    const { calls, window } = JSON.parse(output.stdout);
+    expect(calls).toBe(256);
+    expect(readNodeDeopts(project)(window)).toBe(false);
+  });
+
   it.each(['during', 'after', 'unrelated'])('attributes a recovered deopt %s sampling', (phase) => {
     project = mkdtempSync(join(tmpdir(), 'labs-deopt-test-'));
     const output = spawnSync(
@@ -266,9 +306,13 @@ describe('observed optimization tiers', () => {
       function work() { return input.n + 1; }
       function helper() { return other.n + 1; }
       %PrepareFunctionForOptimization(helper); helper(); helper(); %OptimizeFunctionOnNextCall(helper); helper();
-      const stats = await measure(work, { $deopts: markNodeDeopts(),
+      const watch = markNodeDeopts();
+      const stats = await measure(work, { $deopts: (functions) => {
+        const marks = watch(functions);
+        return { ...marks, start() { timed = true; marks.start(); } };
+      },
         batch: false, min_samples: 8, max_samples: 8, min_cpu_time: 0,
-        gc: () => { timed = true; }, heap: false,
+        gc: false, heap: false,
         after: () => {
           if (!timed) return;
           count++;
@@ -334,7 +378,7 @@ describe('observed optimization tiers', () => {
   );
 
   it.each([false, true])(
-    'skips the stability wait after verified optimization with batching %s',
+    'records prepared work after warming the sampling path with batching %s',
     (batch) => {
       const output = spawnSync(
         process.execPath,
@@ -353,8 +397,8 @@ describe('observed optimization tiers', () => {
       }
       const stats = await measure(work, {
         batch: ${batch}, batch_samples: 1024, min_samples: 2, max_samples: 2, min_cpu_time: 0,
-        warmup_settle: 1e9, warmup_time: 1e9,
-        heap: false, gc: () => { recording = true; },
+        warmup_settle: 200e6, warmup_time: 200e6,
+        heap: false, gc: false, $deopts: () => ({ start() { recording = true; }, finish() {}, observed() {} }),
       });
       console.log(JSON.stringify({ actual, warmup: stats.warmup, optimization: stats.optimization, samples: stats.samples.length }));`,
         ],
@@ -364,12 +408,91 @@ describe('observed optimization tiers', () => {
       const result = JSON.parse(output.stdout);
       expect(result.actual).toBe(true);
       expect(result.samples).toBe(2);
-      expect(result.warmup.time).toBeLessThan(500e6);
+      if (batch) expect(result.warmup.time).toBeLessThan(200e6);
       expect(result.optimization.natural).toBeUndefined();
       expect(result.optimization.benchmark[0].tier).toBe('TurboFan');
       expect(result.optimization.benchmarkEnd).toEqual(['TurboFan']);
     }
   );
+
+  it('warms unbatched calls past a slow plateau even with a TurboFan entry', () => {
+    const output = spawnSync(
+      process.execPath,
+      [
+        '--allow-natives-syntax',
+        '--input-type=module',
+        '--eval',
+        `import { measure } from ${JSON.stringify(new URL('../src/bench/lib/measure.ts', import.meta.url).href)};
+      let clock = 0;
+      function work() { clock += clock < 40e6 ? 140_000 : 70_000; }
+      const stats = await measure(work, {
+        batch: false, now: () => clock, gc: false, heap: false,
+        min_samples: 8, max_samples: 8, min_cpu_time: 0,
+      });
+      console.log(JSON.stringify({ samples: stats.samples, tier: stats.optimization.benchmark[0].tier }));`,
+      ],
+      { encoding: 'utf8', timeout: 30_000 }
+    );
+    expect(output.status, output.stderr).toBe(0);
+    expect(JSON.parse(output.stdout)).toEqual({ samples: Array(8).fill(70_000), tier: 'TurboFan' });
+  });
+
+  it('recovers a prepared workload that loses its tier during unbatched warmup', () => {
+    const output = spawnSync(
+      process.execPath,
+      [
+        '--allow-natives-syntax',
+        '--no-concurrent-recompilation',
+        '--input-type=module',
+        '--eval',
+        `import { measure } from ${JSON.stringify(new URL('../src/bench/lib/measure.ts', import.meta.url).href)};
+      let clock = 0, dropped = false;
+      function work() { clock += 100_000; }
+      function now() {
+        if (!dropped && clock >= 40e6 && %ActiveTierIsTurbofan(work)) {
+          %DeoptimizeFunction(work);
+          dropped = true;
+        }
+        return clock;
+      }
+      const stats = await measure(work, {
+        batch: false, now, gc: false, heap: false, min_samples: 8, max_samples: 8, min_cpu_time: 0,
+      });
+      console.log(JSON.stringify({ dropped, tier: stats.optimization.benchmark[0].tier }));`,
+      ],
+      { encoding: 'utf8', timeout: 30_000 }
+    );
+    expect(output.status, output.stderr).toBe(0);
+    expect(JSON.parse(output.stdout)).toEqual({ dropped: true, tier: 'TurboFan' });
+  });
+
+  it('warms a workload with per-call hooks before requesting TurboFan', () => {
+    const output = spawnSync(
+      process.execPath,
+      [
+        '--allow-natives-syntax',
+        '--invocation-count-for-turbofan=1000000',
+        '--input-type=module',
+        '--eval',
+        `import { measure } from ${JSON.stringify(new URL('../src/bench/lib/measure.ts', import.meta.url).href)};
+      let clock = 0, firstOptimized;
+      function work() { clock += 1e6; }
+      const stats = await measure(work, {
+        before() { if (firstOptimized === undefined && %ActiveTierIsTurbofan(work)) firstOptimized = clock; },
+        now: () => clock, gc: false, heap: false, warmup_time: 100e6,
+        min_samples: 4, max_samples: 4, min_cpu_time: 0,
+      });
+      console.log(JSON.stringify({ firstOptimized, tier: stats.optimization.benchmark[0].tier,
+        samples: stats.samples }));`,
+      ],
+      { encoding: 'utf8', timeout: 30_000 }
+    );
+    expect(output.status, output.stderr).toBe(0);
+    const result = JSON.parse(output.stdout);
+    expect(result.firstOptimized).toBeGreaterThanOrEqual(100e6);
+    expect(result.tier).toBe('TurboFan');
+    expect(result.samples).toEqual(Array(4).fill(1e6));
+  });
 
   it.skipIf(bun.status !== 0)('matches the executing unbatched JSC benchmark', () => {
     const output = spawnSync(
@@ -457,8 +580,9 @@ describe('observed optimization tiers', () => {
           return Bun.nanoseconds();
         }
         $vm.noInline(now);
+        globalThis.__LABS_GC_OBSERVER = () => ({ start() { recording[0] = 1; }, finish() {}, cancel() {} });
         const stats = await measure(async () => { await 0; let sum = 0; for (let i = 0; i < 300; i++) sum += Math.sqrt(i); return sum; }, {
-          now, gc: () => { recording[0] = 1; }, heap: false,
+          now, sample_gc: true, heap: false,
           batch: true, batch_samples: 2048, min_cpu_time: 0.02e9,
         });
         console.log(JSON.stringify({ actual, reported: stats.optimization.harness[0] }));`,
