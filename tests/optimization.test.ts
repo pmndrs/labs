@@ -638,6 +638,51 @@ describe('observed optimization tiers', () => {
     }
   );
 
+  it.skipIf(bun.status !== 0).each([true, false])(
+    'starts unbatched sampling in the executing JSC tier with FTL enabled %s',
+    (enabled) => {
+      const output = spawnSync(
+        bun.stdout.trim(),
+        [
+          '--eval',
+          `import { measure } from ${JSON.stringify(new URL('../src/bench/lib/measure.ts', import.meta.url).href)};
+        let clock = 0, recording = false, firstTier;
+        function work() {
+          clock += 10_000;
+          return $vm.ftlTrue() ? 'FTL' : $vm.dfgTrue() ? 'DFG' : 'cold';
+        }
+        let before = work();
+        for (let i = 0; i < 100_000 && before !== 'DFG'; i++) before = work();
+        const stats = await measure(work, {
+          batch: false, gc: false, heap: false, now: () => clock,
+          min_samples: 3, max_samples: 3, min_cpu_time: 0,
+          $consume(tier) { if (recording) firstTier ??= tier; },
+          $deopts: () => ({ start() { recording = true; }, finish() {}, observed() {} }),
+        });
+        console.log(JSON.stringify({ supported: $vm.useFTLJIT?.(), before, firstTier,
+          reported: stats.optimization.benchmark[0] }));`,
+        ],
+        {
+          encoding: 'utf8',
+          timeout: 30_000,
+          env: {
+            ...process.env,
+            BUN_JSC_useDollarVM: '1',
+            BUN_JSC_useConcurrentJIT: 'false',
+            BUN_JSC_useFTLJIT: String(enabled),
+            BUN_JSC_thresholdForFTLOptimizeAfterWarmUp: '20000',
+          },
+        }
+      );
+      expect(output.status, output.stderr).toBe(0);
+      const result = JSON.parse(output.stdout);
+      expect(result.before).toBe('DFG');
+      expect(result.firstTier).toBe(enabled && result.supported ? 'FTL' : 'DFG');
+      expect(result.reported.tier).toBe(result.firstTier);
+      if (!result.supported) expect(result.reported.time).toBeLessThan(20e6);
+    }
+  );
+
   it.skipIf(bun.status !== 0)('respects disabled FTL in Bun', () => {
     const stats = run('bun', {
       bun: { executablePath: bun.stdout.trim(), env: { BUN_JSC_useFTLJIT: 'false' } },

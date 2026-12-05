@@ -49,6 +49,7 @@ export const dollar_vm:
       codeBlockForFrame(index: number): unknown;
       noInline(fn: Function): void;
       ftlTrue(): boolean;
+      useFTLJIT?(): boolean;
     }
   | undefined =
   typeof (globalThis as any).$vm?.codeBlockFor === 'function' &&
