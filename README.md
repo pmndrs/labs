@@ -39,6 +39,17 @@ Yield `{ before, bench, after }` for per-call setup and cleanup. Either optional
 
 Use `.batch(false)` to time individual calls or `.batch(true)` to time groups of calls. By default, Labs chooses using the warmed call duration and clock resolution. Hooks and self-timed benches require individual calls. Comparisons flag a change in sampling mode.
 
+For a fast operation that consumes its input, give each call its own input through a parameter factory. Labs prepares all inputs before it starts the batch timer. Here `0` supplies the first argument to `bench`.
+
+```ts
+bench('pop one item', function* () {
+  yield {
+    0: () => [1, 2, 3],
+    bench: (items: number[]) => items.pop(),
+  }
+}).batch(true)
+```
+
 ### Run
 
 Run your benchmarks with the `bench` command.

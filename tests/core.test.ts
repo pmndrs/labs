@@ -203,6 +203,36 @@ describe('measuring work', () => {
     }
   });
 
+  it('prepares a fresh input for each batched call outside the timed window', async () => {
+    let clock = 0;
+    const stats = await measure(
+      function* () {
+        yield {
+          0: () => {
+            clock += 5000;
+            return [1];
+          },
+          bench: (items: number[]) => {
+            clock += 10;
+            expect(items.pop()).toBe(1);
+          },
+        };
+      },
+      {
+        now: () => clock,
+        gc: false,
+        warmup_time: 0,
+        batch: true,
+        batch_samples: 5,
+        min_samples: 3,
+        max_samples: 3,
+        min_cpu_time: 0,
+      }
+    );
+    expect(stats.ticks).toBe(15);
+    expect(stats.samples).toEqual([10, 10, 10]);
+  });
+
   it('rejects a function that takes parameters', async () => {
     await expect(measure(((state: any) => state) as any, fast)).rejects.toThrow(
       'expected generator or one-shot function'
@@ -305,6 +335,7 @@ describe('sample lifecycle', () => {
           cleaned = false;
           if (calls % 2) {
             return {
+              // oxlint-disable-next-line unicorn/no-thenable
               then(resolve: () => void) {
                 ready = true;
                 resolve();
