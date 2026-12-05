@@ -37,6 +37,8 @@ group('array @stress', () => {
 
 Yield `{ before, bench, after }` for per-call setup and cleanup. Either optional hook runs outside timing, disables batching and GC stats, and requires `concurrency: 1`. Labs warns when calls are too short for the clock.
 
+Use `.batch(false)` to time individual calls or `.batch(true)` to time groups of calls. By default, Labs chooses using the warmed call duration and clock resolution. Hooks and self-timed benches require individual calls. If two saved runs used different modes for a bench, Labs skips its timing comparison.
+
 ### Run
 
 Run your benchmarks with the `bench` command.

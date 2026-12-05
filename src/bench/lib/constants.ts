@@ -1,3 +1,4 @@
+import type { calibrateClock } from './clock.ts';
 import { gc, now } from './runtime.ts';
 
 /** Tuning constants for the benchmark engine. */
@@ -24,7 +25,7 @@ export const tuning = {
   batch_duration: 1e6,
   /** Upper bound on iterations per batched sample. */
   batch_max: 1 << 20,
-  /** Single-iteration ns threshold below which batching activates. */
+  /** Batch threshold in ns for a custom clock without calibration. */
   batch_threshold: 65536,
   /** Timed work budget (ns), excluding warmup and memory diagnostics. */
   min_cpu_time: 500 * 1e6,
@@ -35,7 +36,7 @@ export const tuning = {
  * derived from {@link tuning} and the detected runtime's
  * {@link gc} / {@link now} implementations.
  */
-export function defaults(opts: any): void {
+export function defaults(opts: any, clock?: ReturnType<typeof calibrateClock>): void {
   opts.gc ??= gc;
   opts.now ??= now;
   opts.heap ??= null;
@@ -47,15 +48,16 @@ export function defaults(opts: any): void {
   opts.min_samples ??= tuning.min_samples;
   opts.max_samples ??= Math.max(tuning.max_samples, opts.min_samples);
   opts.min_cpu_time ??= tuning.min_cpu_time;
+  opts.batch_floor ??= clock?.batch_floor;
   opts.batch_unroll ??= tuning.batch_unroll;
-  opts.batch_duration ??= tuning.batch_duration;
-  opts.batch_max ??= tuning.batch_max;
+  opts.batch_duration ??= clock?.batch_duration ?? tuning.batch_duration;
+  opts.batch_max ??= clock?.batch_max ?? tuning.batch_max;
   opts.warmup_samples ??= tuning.warmup_samples;
   opts.warmup_time ??= tuning.warmup_time;
   opts.warmup_settle ??= tuning.warmup_settle;
-  opts.warmup_window ??= tuning.warmup_window;
+  opts.warmup_window ??= clock?.warmup_window ?? tuning.warmup_window;
   opts.warmup_tolerance ??= tuning.warmup_tolerance;
-  opts.batch_threshold ??= tuning.batch_threshold;
+  opts.batch_threshold ??= clock?.batch_threshold ?? tuning.batch_threshold;
   if (!Number.isSafeInteger(opts.batch_unroll) || opts.batch_unroll < 1)
     throw new TypeError('expected batch_unroll to be a positive integer');
   if (
