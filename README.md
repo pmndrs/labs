@@ -181,6 +181,10 @@ Results show time per pass and VRAM use. See the [GPU example](examples/gpu) for
 - Labs warns when **warm-up timings stay unstable** or **recorded outputs differ between processes**. It also flags signs that the engine removed the work or stopped using optimized code during timing.
 - Labs reports **faster** or **slower** only when the change across fresh processes is statistically significant and reaches the configured minimum (5% by default). It flags comparisons where timing variation could hide a change of that size.
 
+### Statistical model
+
+Each fresh process contributes one median time, giving eight observations per version by default. Labs compares the baseline and candidate medians with a two-sided Mann–Whitney U test and estimates the relative change with the Hodges–Lehmann estimator. By default, a speed verdict needs both `p ≤ 0.05` and an estimated change of at least 5%. A neutral result means the measurements did not establish a change of that size. [Full statistical method](docs/statistical-model.md)
+
 ### Test correctness
 
 A faster result only matters if the work is still correct. Labs keeps the result of the first untimed call and hands it back from `yield` once measurement finishes, so teardown can check it. Use any assertion library, or the small `assert` included with Labs. A failed check exits with code 1, keeps the saved result out of the baseline, and stops the remaining blocks of that bench.
@@ -215,27 +219,9 @@ bench('append', function* () {
 })
 ```
 
-## How to control my CPU
-
-One of the largest sources of noise when running benchmarks is an unstable environment, and the usual culprit is the CPU. The CPU boosts or thermal throttles, or a process gets put on a P-core (performance) instead of an E-core (efficiency). Labs checks the CPU clocks before and after each benchmark file and before each block, and tracks whether they vary across the runs. If it detects too much variance, you will get warned and the run will be flagged. But what can you do about it?
-
-### Windows
-
-You get decent control with Windows by going into the BIOS. 90% of the variance is solved by disabling any kind of CPU turbo.
-
-- Boot into the BIOS and disable turbo + SMT.
-- Run the benchmarks on the highest priority.
-- Disable as much background tasks as you can.
-
-### MacOS (Apple Silicon)
-
-While Apple Silicon is relatively stable, there isn't much that can be done to control it. The governor cannot be adjusted and the dynamic CPU frequencies cannot be disabled. Expect occasional unstable clock warnings. They do not always mean the results are affected, so check whether run medians agree before discarding a run.
-
-### Linux
-
-Linux gives the most controls getting the best possible environment for testing. [See this LLVM guide for specifics.](https://llvm.org/docs/Benchmarking.html#linux)
-
 ## API
+
+### Commands
 
 Add `"bench": "labs"` to the scripts in your `package.json` to use `pnpm bench`. Run `pnpm bench --help` for all options.
 
@@ -259,6 +245,10 @@ pnpm bench compare                 # Pick a result to compare with the baseline
 pnpm bench compare --last          # Reopen the last comparison
 pnpm bench --against main          # Benchmark the working tree against main
 
+# Inspect and automate
+pnpm bench inspect                  # Inspect how V8 compiled each benchmark
+pnpm bench --compare --json --fail-on-slower  # Compare with the baseline in CI
+
 # Manage saved results
 pnpm bench list                    # Browse saved results
 pnpm bench delete after            # Delete one result
@@ -278,231 +268,102 @@ By default, results are saved in `.labs/results/` beside the config file. Names 
 
 `--against` runs both versions in alternating blocks and saves both results. It accepts a Git revision or checkout directory. To compare two existing checkouts, use `--against ../before --candidate ../after`.
 
-Saved runs must match on CPU model, architecture, and runtime. Labs skips a benchmark’s timing comparison if batching or GC observation differed between runs, or if there were too few blocks for a verdict. Use `--blocks` to change the number of blocks per benchmark. See [how to read a comparison](#compare) and the [statistical comparison strategy](#statistical-comparison-strategy).
+Saved runs must match on CPU model, architecture, and runtime. Labs skips a benchmark’s timing comparison if batching or GC observation differed between runs, or if there were too few blocks for a verdict. Use `--blocks` to change the number of blocks per benchmark. See [how to read a comparison](#compare).
 
 </details>
 
----
+<details>
+<summary>JSON output and exit codes</summary>
 
-> [!CAUTION]
-> Below are AI generated docs that will get edited eventually. For now it lives here as notes.
+Use `--json` with a run, comparison, or inspection to write the report to stdout. Other messages go to stderr. Each benchmark in a run has a `status` of `passed`, `warning`, or `failed`. Comparisons report a `verdict` for each benchmark. In scripts, pass result names explicitly to commands that would otherwise open a picker.
 
-## Scripts and agents
+Failed checks and changed output exit with code 1. With `--fail-on-slower`, a slowdown also exits with 1. If those checks pass, the flag returns 2 for an inconclusive or skipped comparison or an unstable candidate run.
 
-Without an interactive terminal, labs never prompts. Commands that would open a picker or confirm an overwrite fail with the command to run instead, and `bench list` prints the saved names.
+</details>
 
-```sh
-pnpm bench --json                       # judged results as JSON on stdout
-pnpm bench -c --json --fail-on-slower   # also compare against the baseline
-pnpm bench compare "v1.3.0" --json      # judged comparison of a saved result
-pnpm bench inspect --json               # what the engine did with each bench
-```
+### Writing benchmarks
 
-With `--json`, stdout holds only the JSON document and everything else goes to stderr. Each bench has a `status` (`passed`, `warning`, or `failed`), a `problem` and `advice` when it has one, and its `minDetectableChange`. Comparison verdicts are `faster`, `slower`, `neutral`, `inconclusive` (neutral, but a `minDelta` change could have been missed), `changed`, `failed`, `skipped`, or `missing`.
-
-An inspection gives each bench the same `status`, `problem` and `advice` a run gives it, with what the engine did under `inspection`, or `null` when the bench failed or the engine reported nothing. Under `inspection`, `time` is the share of the sampled time, `tiers` is the path through the compilers, `inlined` and `rejected` list calls with their `bytecodeBytes`, `limits` holds the sizes the optimizer will inline, `polymorphic` lists accesses with their source locations and shape counts, and `deopts` name positions as `file:line:column`. `called` holds the same findings for every other function that ran. `bytecode` is `null` unless `--bytecode` is passed. With it, each function has a `listing` of one row per instruction.
-
-Failed checks and changed output exit with 1. With `--fail-on-slower`, a slower bench also exits with 1, and a comparison that could have missed a change exits with 2: an inconclusive or skipped bench, or a candidate that ran on an unstable machine.
-
-## Inspecting
-
-`bench inspect` runs each selected bench once with the engine's logging on and reports what the engine did with it. It takes the same filters as a run and saves nothing.
-
-```sh
-pnpm bench inspect vector                  # every bench in the matching file
-pnpm bench inspect -F "path length"        # only the benches with a matching name
-pnpm bench inspect vector --object-layouts  # list the properties of each object shape
-pnpm bench inspect vector --bytecode       # also list the bytecode of each bench and what it calls
-pnpm bench inspect --json                  # the same report as JSON on stdout
-```
-
-Outside a terminal the findings print as text. This example includes `--object-layouts`.
-
-```
-⚠ path length
-TurboFan deoptimized during sampling
-
-function   (anonymous) vector.bench.ts:15:9
-tiers      Ignition → Sparkplug → Maglev → TurboFan → deopt → Maglev → TurboFan
-time       89% of the sampled time, with what was inlined into it
-optimized  in the sampling loop
-inlining   460 B of bytecode per call, 920 B in total
-
-inlined ✦ 2  defined              called at              bytecode
-distance     lib/vector.ts:10:25  vector.bench.ts:19:52  61 B
-  lengthSq   lib/vector.ts:6:25   lib/vector.ts:11:20    29 B
-
-not inlined ✦ 1  defined              bytecode  reason
-transform        lib/vector.ts:24:26  687 B     exceeds bytecode limit
-
-polymorphic ✦ 1  access   shapes  position               layouts
-megamorphic      load id  6+      vector.bench.ts:18:50  { id } · { id, a } · { id, b } · { id, c } · { id, d } · { id, e }
-
-deopts ✦ 2  tier      kind         reason     position
-sampling    TurboFan  deopt-eager  not a Smi  vector.bench.ts:16:15
-sampling    TurboFan  deopt-eager  not a Smi  vector.bench.ts:16:15
-
-called ✦ 1  defined              time  bytecode  tier      deopts
-transform   lib/vector.ts:24:26  5%    687 B     TurboFan  0
-```
-
-Inspect currently supports V8 through the Node runtime and has been run on Node 24 to 26.
-
-- The bench must be a plain JavaScript function.
-- To label code created with `new Function`, include a comment such as `//# sourceURL=walks/records.js` in the generated body.
-- `nodeFlags` must keep `--allow-natives-syntax` and have no V8 log or trace flags of your own.
-- Anything a bench prints to stdout is not shown.
-- A function shows up under `called` only if the profiler caught it running. Calls to different functions through one variable are not reported as such.
-- Tracing slows the code down, so take timings from a normal run.
-
-## Writing a bench
-
-Yield `{ before, bench, after }` when each call needs setup or cleanup. Both hooks are optional and run outside timing. Labs waits for asynchronous hooks. Using either hook requires `concurrency: 1` and disables batching and GC stats.
-
-Labs chooses whether to batch calls. Use `.batch(true)` to time calls in groups or `.batch(false)` to time them individually. Self-timed benches always run individually.
-
-When each call consumes its input, use a parameter factory. Here `0` supplies a fresh array as the first argument to each call, before the batch timer starts.
+Use `@tags` in a benchmark or group name to select related work. Each benchmark inherits its group's tags.
 
 ```ts
-import { bench } from '@pmndrs/labs'
+import { assert, bench, group } from '@pmndrs/labs'
 
-bench('pop one item', function* () {
-  yield {
-    0: () => [1, 2, 3],
-    bench: (items: number[]) => items.pop(),
-  }
-}).batch(true)
-```
-
-## Your code runs as written
-
-Labs measures the code you wrote, so it never compiles or bundles it. If your code needs a build step, run the build first and point `benchMatch` at the output.
-
-- **Node** runs TypeScript with its built-in type stripping, which only erases type annotations. Imports name the real file with its extension, such as `./vector.ts`. Enums, parameter properties, namespaces, decorators, JSX, and tsconfig `paths` need a build. Use `imports` in `package.json` for aliases. A file runs in the module format Node gives it, so a `"type": "commonjs"` project uses `require`, not `import`.
-- **Bun** runs your files with its own TypeScript support.
-- **Browsers** load each file as an ES module. TypeScript is stripped the same way as in Node, and package imports resolve as Node resolves them, with the `browser` condition. CommonJS packages and non-JavaScript imports such as CSS or images need a build. Reach assets with `new URL('./image.png', import.meta.url)`.
-
-## GPU benches
-
-`bench.gpu` times a pass on the GPU with timestamp queries. The generator receives the device and yields the pass. CPU work that uses the GPU, such as encoding or compiling, stays an ordinary `bench` that awaits `gpu` from its state. It never waits for the GPU, so it should encode and return the command buffer rather than submit it, or a compiled loop floods the queue.
-
-```ts
-import { bench } from '@pmndrs/labs'
-
-bench.gpu('blur dispatch', function* ({ device }) {
-  const { pipeline, bind } = build(device)
-  yield {
-    compute: (pass) => {
-      pass.setPipeline(pipeline)
-      pass.setBindGroup(0, bind)
-      pass.dispatchWorkgroups(4096)
-    },
-  }
-})
-
-bench('blur compile', async function* ({ gpu, fresh }) {
-  const device = await gpu
-  yield async () => {
-    const module = device.createShaderModule({ code: fresh(blurSource) })
-    await device.createComputePipelineAsync({ layout: 'auto', compute: { module } })
-  }
+group('array @collections', () => {
+  bench('pop one item', function* () {
+    const last = yield {
+      // Prepare the first argument for each call before timing starts.
+      0: () => [1, 2, 3],
+      bench: (items: number[]) => items.pop(),
+    }
+    assert.equal(last, 3)
+  })
 })
 ```
 
-Render passes take their attachments: `yield { render: descriptor, draw: (pass) => ... }`. Work labs cannot wrap, such as WebGL timer queries, yields its own nanoseconds: `yield { time: async () => ns }`. `fresh` appends a unique comment so the driver's pipeline cache cannot serve a compile. See `examples/gpu`.
+Return the result of a pure computation from the timed function so the engine has to produce it. To check that result or compare it with a saved run, see [Test correctness](#test-correctness).
 
-GPU benches run on `chrome` and `webkit`, which expose the machine's GPU headlessly. Headless Firefox has no WebGPU adapter. The GPU clock climbs under load and falls when idle, so passes warm up until their timings agree, and a probe dispatch records the GPU's speed per block for the clock gate. GPU rows read per pass and show `vram`, the buffers and textures held after setup with the net growth per pass, in place of GC and heap. Shader programs have no size the API exposes. The report adds a GPU clock line, and JSON carries `clock` per bench and `gpuSpeedVaried`.
+<details>
+<summary>Per-call hooks and batching</summary>
 
-## Dead Code Elimination
+Yield `{ before, bench, after }` when each call needs setup or cleanup. Both hooks are optional, run outside timing, and can be async. Using either requires `concurrency: 1` and disables batching and GC statistics.
 
-Engines may remove pure computations whose results are never used, making a benchmark appear impossibly fast. When benchmarking pure work, return its result; Labs consumes non-`undefined` returns from automatically timed function benchmarks inside the timed region. The returned value must depend on the measured work—no return is needed when the work already has observable side effects.
+Labs normally chooses whether to batch fast calls. Use `.batch(true)` to time calls in groups or `.batch(false)` to time each call individually. Numbered argument factories, like `0` above, work in both modes. Self-timed benchmarks run individually.
 
-## Tags
+</details>
 
-Tags are `@`-prefixed tokens in the `group` or `bench` name string. They are stripped from the display name and used for filtering.
+See the [GPU example](examples/gpu) for compute and render passes, and the [Inspect example](examples/inspect) for inlining, object shapes, and deoptimization.
 
-```ts
-group('relation-queries @relation', () => {
-  bench('ChildOf(parent)', function* () { ... });
-  bench('wildcard @slow', function* () { ... }).gc(false);
-});
-```
+### Configuration
 
-Tags inherit: `ChildOf(parent)` has effective tags `[@relation]`, `wildcard` has `[@relation, @slow]`.
+Set these options with `defineConfig` in `labs.config.ts`. Only `benchDir` is required.
 
-Filter by tag (quote the `@` so pnpm passes it through):
+| Option              | Default         | Purpose                                                                                          |
+| ------------------- | --------------- | ------------------------------------------------------------------------------------------------ |
+| `benchDir`          | Required        | Directory containing benchmarks, relative to the config file.                                    |
+| `benchMatch`        | `**/*.bench.ts` | Glob used to discover benchmark files.                                                           |
+| `resultsDir`        | `.labs`         | Directory for saved results, relative to the config file.                                        |
+| `runtime`           | `node`          | Choose `node`, `bun`, `chrome`, `firefox`, or `webkit`. Override with `--runtime`.               |
+| `blocks`            | `8`             | Fresh processes per benchmark. Override with `--blocks`.                                         |
+| `blockTime`         | `0.2`           | Seconds of timed work to target in the first block. Later blocks repeat its sample count.        |
+| `minSamples`        | `20`            | Minimum samples per block.                                                                       |
+| `gc`                | `true`          | Observe garbage collection during sampling. Set globally or per runtime, e.g. `{ node: false }`. |
+| `heap`              | `true`          | Estimate bytes allocated per iteration after timing.                                             |
+| `alpha`             | `0.05`          | Significance threshold for a timing verdict.                                                     |
+| `minDelta`          | `0.05`          | Minimum relative change for a faster or slower verdict.                                          |
+| `snapshotTolerance` | `1e-9`          | Relative tolerance for numeric output snapshots. Near zero, it serves as the absolute tolerance. |
+| `counters`          | Unset           | Hardware counter module, resolved relative to the config file. Requires root on macOS.           |
 
-```sh
-pnpm bench "@relation"    # runs both benches
-pnpm bench "@slow"        # runs only wildcard
-```
+<details>
+<summary>Runtime options and TypeScript support</summary>
 
-Tags match as whole tokens at both the file and bench level, so `@rel` selects nothing. A run that ends up with no benches warns and is not saved.
+| Option      | Default                                     | Settings                                    |
+| ----------- | ------------------------------------------- | ------------------------------------------- |
+| `nodeFlags` | `['--allow-natives-syntax', '--expose-gc']` | Flags passed to each Node worker.           |
+| `bun`       | `{}`                                        | `executablePath`, `args`, `env`             |
+| `chrome`    | Headless                                    | `executablePath`, `headless`, `args`        |
+| `firefox`   | Headless                                    | `executablePath`, `headless`                |
+| `webkit`    | Headless                                    | `executablePath`, `headless`, `args`, `env` |
 
-Without editing a file, `--filter` (or `-F`) selects benches whose group and name contain the text, ignoring case, spaces, dashes and underscores. `-F relation` selects a whole group and `-F "relation wildcard"` one bench in it.
+Bun uses its own TypeScript loader. Node strips type annotations, and browsers load ES modules with the same type stripping. For these runtimes, use real file extensions in imports, such as `./vector.ts`. If your code needs compilation or your browser benchmark imports CommonJS, build first and point `benchMatch` at the output.
 
-## Statistical comparison strategy
+</details>
 
-Every run measures each benchmark in fresh-process blocks, eight by default. The first block of each benchmark runs until both the block time budget and the sample floor are met, then records its batching and sample-count decisions; later blocks replay that plan exactly. Blocks are interleaved across benchmarks so every benchmark spans the run. Inner timing samples remain useful for distributions and p99, but each block's median is treated as one independent experimental unit for comparison verdicts.
+## How to control my CPU
 
-A change is flagged only when both conditions are met:
+One of the largest sources of noise when running benchmarks is an unstable environment, and the usual culprit is the CPU. The CPU boosts or thermal throttles, or a process gets put on a P-core (performance) instead of an E-core (efficiency). Labs checks the CPU clocks before and after each benchmark file and before each block, and tracks whether they vary across the runs. If it detects too much variance, you will get warned and the run will be flagged. But what can you do about it?
 
-1. **p ≤ alpha** (two-sided Mann-Whitney U, default 0.05) — statistical significance across block medians. Comparisons with at most 50 blocks combined use the exact conditional permutation distribution of the observed ranks, including tied medians. Larger samples use a continuity- and tie-corrected normal approximation.
-2. **|Hodges-Lehmann Δ| ≥ minDelta** (default 0.05) — practical magnitude. The relative estimator is the median of all pairwise `candidate / baseline` block-median ratios, minus one. Positive values mean slower and negative values mean faster.
+### Windows
 
-Both gates must pass to report faster or slower; otherwise the result is neutral. The displayed `Δp50` is the percent change between the two median block medians, so it can differ slightly from the Hodges-Lehmann effect used by the verdict. The `Δ CI` column is a rank-based interval around the Hodges-Lehmann relative effect. Its endpoints use exact tie-free Mann-Whitney critical ranks at the nominal `1 − alpha` level; ties make the interval slightly conservative. The interval is uncertainty context, not a third verdict gate and not a confidence interval for `Δp50`.
+You get decent control with Windows by going into the BIOS. 90% of the variance is solved by disabling any kind of CPU turbo.
 
-Effect-size gating (Cliff's d) was removed: on block medians it is a monotone transform of the same U statistic behind the p-value, so a separate threshold added confusion without adding information.
+- Boot into the BIOS and disable turbo + SMT.
+- Run the benchmarks on the highest priority.
+- Disable as much background tasks as you can.
 
-A verdict must also survive the clock cross-check: when the two runs' median block clocks differ by more than 2%, the same block medians are re-judged in estimated CPU cycles (median × its block's clock probe), and a disagreement between the time and cycles verdicts skips the bench as clock-confounded rather than reporting a shift that may just be a frequency difference. When clocks are effectively equal the cross-check is inert — cycles would only re-scale time by probe jitter.
+### MacOS (Apple Silicon)
 
-The pooled inner-sample sparklines and p99 ratio are descriptive. They help expose distribution and tail changes but are not independently significance-tested.
+While Apple Silicon is relatively stable, there isn't much that can be done to control it. The governor cannot be adjusted and the dynamic CPU frequencies cannot be disabled. Expect occasional unstable clock warnings. They do not always mean the results are affected, so check whether run medians agree before discarding a run.
 
-### Between-block spread and resolution
+### Linux
 
-Labs summarizes each run's block medians with a robust relative spread: `1.4826 × MAD / median`. It turns that spread into an approximate minimum detectable effect using `2.8 × spread × √(2 / blocks)`. The estimate is a normal-theory planning heuristic for 5% significance and 80% power with equal-sized groups, while actual verdicts use the rank test above. Treat it as an order-of-magnitude resolution diagnostic, not a guaranteed or hard detection limit.
-
-During comparison, Labs calculates the resolution separately for baseline and candidate and displays the worse of the two. When it exceeds `minDelta`, the row is annotated as limited-resolution, but the verdict is still evaluated. Large, well-separated effects can therefore receive a verdict despite inconsistent fresh runs; a neutral result at limited resolution means that the data could not establish a change at that scale.
-
-Each p-value applies to one benchmark. Labs does not currently adjust `alpha` across a suite, and separately saved baseline and candidate sessions can still differ in unmeasured machine state. Treat suite-wide or causal conclusions accordingly.
-
-## Config
-
-Place `labs.config.ts` alongside your bench files:
-
-```ts
-import { defineConfig } from 'labs'
-
-export default defineConfig({
-  benchDir: '.',
-  benchMatch: '**/*.bench.ts',
-  nodeFlags: ['--allow-natives-syntax', '--expose-gc'],
-})
-```
-
-| Option              | Default                                     | Description                                                                                                                                     |
-| ------------------- | ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| `benchDir`          | (required)                                  | Directory to search, relative to config file                                                                                                    |
-| `benchMatch`        | `**/*.bench.ts`                             | Glob pattern for discovery                                                                                                                      |
-| `nodeFlags`         | `['--allow-natives-syntax', '--expose-gc']` | Node flags per worker process                                                                                                                   |
-| `runtime`           | `'node'`                                    | Benchmark runtime: `'node'`, `'chrome'`, `'bun'`, `'firefox'`, or `'webkit'`. Override per run with `--runtime`                                 |
-| `chrome`            | `{ headless: true }`                        | Chrome options: `headless`, `executablePath`, and extra `args`. GPU timestamps use full resolution.                                             |
-| `firefox`           | `{ headless: true }`                        | Firefox launch options: `headless` and optional `executablePath`                                                                                |
-| `webkit`            | `{ headless: true }`                        | WebKit launch options: `headless`, `executablePath`, extra `args`, and `env`                                                                    |
-| `bun`               | `{}`                                        | Bun launch options: `executablePath`, extra `args`, and `env`                                                                                   |
-| `resultsDir`        | `.labs`                                     | Directory for saved results, relative to config                                                                                                 |
-| `blockTime`         | `0.2`                                       | Pilot block's timed work budget in seconds, excluding warmup and heap diagnostics. Later blocks replay its sample count                         |
-| `minSamples`        | `20`                                        | Minimum samples per block                                                                                                                       |
-| `gc`                | `true`                                      | Observe GC during sampling. Set `false` for all runtimes or use `{ node: false, chrome: true }`. Omitted runtime entries default to `true`      |
-| `heap`              | `true`                                      | Estimate allocated bytes after timing. Set to `false` to skip heap diagnostics while keeping timing samples and GC observation                  |
-| `alpha`             | `0.05`                                      | Mann-Whitney U significance level                                                                                                               |
-| `minDelta`          | `0.05`                                      | Minimum absolute Hodges-Lehmann relative effect for a verdict; rows whose approximate resolution exceeds it are annotated as limited-resolution |
-| `snapshotTolerance` | `1e-9`                                      | Relative tolerance for numeric snapshots, with an absolute floor at one; digests of non-numeric snapshots are compared exactly                  |
-| `blocks`            | `8`                                         | Fresh-process blocks per benchmark; override per run with `--blocks`                                                                            |
-| `counters`          | (none)                                      | Module providing hardware counters, resolved from the config file's directory. macOS requires running as root                                   |
-
-Sampling behavior:
-
-- The first block of each benchmark samples until both `blockTime` and `minSamples` are met. Only measured work counts toward `blockTime`. Fast work is batched so each sample lasts about a millisecond, and slow work runs until the sample floor is reached even if that exceeds `blockTime`.
-- Later blocks replay the first block's batching and sample count exactly, so every block does identical work.
-- Two spreads are reported. Between-block spread of medians drives the comparison resolution and the limited-resolution annotation, evaluated against the current `minDelta` so changing it re-evaluates existing results. Within-block spread of samples flags noisy benchmarks whose timed work does not settle inside one process.
+Linux gives the most controls getting the best possible environment for testing. [See this LLVM guide for specifics.](https://llvm.org/docs/Benchmarking.html#linux)
