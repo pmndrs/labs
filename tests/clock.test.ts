@@ -38,6 +38,47 @@ describe('clock-aware browser sampling', () => {
     ).toBe('neutral');
   });
 
+  it('times threshold workloads individually on a fine clock', async () => {
+    let probe = 0;
+    const clock = calibrateClock(() => ++probe * 40);
+    for (const duration of [64_000, 67_000]) {
+      let elapsed = 0;
+      const stats = await measure(() => (elapsed += duration), {
+        ...clock,
+        now: () => elapsed,
+        gc: false,
+        min_samples: 3,
+        min_cpu_time: 0,
+      });
+      expect(stats.plan?.batch).toBe(false);
+      expect(stats.samples).toEqual(Array(3).fill(duration));
+    }
+  });
+
+  it.each([false, true])('replays a bench pinned to batching %s across its cases', async (batch) => {
+    let elapsed = 0;
+    const duration = batch ? 200_000 : 1_000;
+    const bench = new B('case $x', () => (elapsed += duration)).args([1, 2]).batch(batch);
+    const tune = {
+      now: () => elapsed,
+      gc: false,
+      heap: false,
+      batch_floor: 4_000,
+      warmup_samples: 0,
+      min_samples: 3,
+      min_cpu_time: 0,
+    };
+    const pilot = await bench.run(true, tune);
+    const plans = pilot.runs.map((run) => run.stats!.plan!);
+    const replay = await bench.run(true, tune, plans);
+    for (const run of [...pilot.runs, ...replay.runs]) {
+      expect(run.stats?.plan?.batch).toBe(batch);
+      expect(run.stats?.samples).toEqual(Array(3).fill(duration));
+      expect(run.stats?.clockFloor).toBe(batch ? undefined : 4_000);
+    }
+    expect(replay.runs.map((run) => run.stats?.plan)).toEqual(plans);
+  });
+
   it('raises sample duration for coarse clocks and rejects a frozen clock', () => {
     let probe = 0;
     expect(calibrateClock(() => Math.floor(++probe / 10) * 100000)).toMatchObject({

@@ -290,6 +290,7 @@ function trialRuns(trial: ComparableTrial): Array<{
   name: string;
   samples: number[];
   p99: number;
+  batch?: boolean;
   runMedians?: number[];
   calibrationRates?: number[];
   gcValue?: number;
@@ -306,6 +307,7 @@ function trialRuns(trial: ComparableTrial): Array<{
     name,
     samples: Array.isArray(stats?.samples) ? stats.samples : [],
     p99: typeof stats?.p99 === 'number' ? stats.p99 : 0,
+    batch: stats?.plan?.batch,
     ...(Array.isArray(stats?.blocks?.medians) ? { runMedians: stats.blocks.medians } : {}),
     ...(Array.isArray(stats?.blocks?.freqs) ? { calibrationRates: stats.blocks.freqs } : {}),
     ...(stats?.kind === 'gpu' ? { gpu: true } : {}),
@@ -344,6 +346,7 @@ interface IndexEntry {
   p99: number;
   samples: number[];
   gpu?: boolean;
+  batch?: boolean;
   runMedians?: number[];
   calibrationRates?: number[];
   gcValue?: number;
@@ -379,6 +382,7 @@ function buildIndex(result: SavedResult): Map<string, IndexEntry> {
         map.set(key, {
           p99: run.p99,
           samples: run.samples,
+          batch: run.batch,
           ...(run.runMedians ? { runMedians: run.runMedians } : {}),
           ...(run.calibrationRates ? { calibrationRates: run.calibrationRates } : {}),
           ...(run.gcValue !== undefined ? { gcValue: run.gcValue } : {}),
@@ -571,6 +575,15 @@ export function compare(
             kind: 'skipped',
             key: key_,
             reason: 'GC observation during sampling differs between runs',
+          });
+          continue;
+        }
+
+        if (base.batch !== undefined && run.batch !== undefined && base.batch !== run.batch) {
+          benches.push({
+            kind: 'skipped',
+            key: key_,
+            reason: `sampling changed from ${base.batch ? 'batched to unbatched' : 'unbatched to batched'}. Pin the same mode with .batch() to compare timings.`,
           });
           continue;
         }
