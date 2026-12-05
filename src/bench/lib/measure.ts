@@ -224,7 +224,8 @@ export async function benchGenerator(gen: (...args: any[]) => any, opts: any = {
  * in a separate pass. The generated source is attached as `debug` on the
  * returned stats.
  */
-export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Promise<Stats> {
+export async function benchFn(fn: (...args: any[]) => any, options: any = {}): Promise<Stats> {
+  const opts = { ...options };
   defaults(
     opts,
     (opts.now ?? runtimeNow) === runtimeNow && opts.batch_threshold === undefined
@@ -508,7 +509,11 @@ export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Prom
         : null;
     }
     let benchmarkEnd: OptimizationTier | null = null;
+    let samplingWarmup = warmup;
     const entry = {
+      get deadline() {
+        return samplingWarmup.deadline;
+      },
       // V8 can invalidate the compiled loop if GC clears its warmup call target.
       settle: undefined as ((duration: number, count: number) => boolean | null) | undefined,
       tier: undefined as OptimizationTier | undefined,
@@ -543,7 +548,6 @@ export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Prom
       '$settle',
       '$recordSamples',
       '$recordTime',
-      '$warmUntil',
       `
     ${opts.warmup_samples > 0 && optimization?.frame ? `$entry.tier = ${optimization.frame}; $entry.at = $now();` : ''}
     ${!opts.$counters ? '' : 'let _hc = false;'}
@@ -564,7 +568,7 @@ export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Prom
       const atLimit = _ >= ${samples.length} || (_ >= $minSamples && t >= $minTime);
       if (atLimit && !$settle) break;
       ${afterSample}
-      if (atLimit || ($settle && $now() >= $warmUntil)) {
+      if (atLimit || ($settle && $now() >= $entry.deadline)) {
         const settled = $entry.settle(t / _, _);
         if (settled === null) return;
         if (settled) {
@@ -630,7 +634,6 @@ export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Prom
     // Natives cannot describe a bound, proxied or built-in function, and the
     // engine reports no tier for one.
     const deopts = optimization?.tier(fn) ? watchDeopts?.(batch ? [fn, loop] : [fn]) : undefined;
-    let samplingWarmup = warmup;
     let warmSamples = opts.warmup_samples;
 
     const run = (
@@ -660,8 +663,7 @@ export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Prom
         dollar_vm,
         settle,
         warm ? minSamples : opts.min_samples,
-        warm ? 0 : opts.min_cpu_time,
-        samplingWarmup.deadline
+        warm ? 0 : opts.min_cpu_time
       );
 
     try {
@@ -779,7 +781,9 @@ export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Prom
         // Callees can tier up long after the workload has a TurboFan entry.
         // Spread timing windows over the preparation budget in the recording loop.
         const at = now();
-        samplingWarmup = createWarmup(at + opts.warmup_time, opts.warmup_samples, at);
+        const warmUntil = at + opts.warmup_time;
+        const tierDeadline = at + (options.warmup_time ?? 2 * opts.warmup_time);
+        samplingWarmup = createWarmup(warmUntil, opts.warmup_samples, at);
         warmSamples = Math.max(
           1,
           Math.ceil(opts.warmup_time / (2 * opts.warmup_samples * Math.max(single, 1)))
@@ -793,7 +797,7 @@ export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Prom
             const median = samples.subarray(0, count).sort()[count >> 1];
             recordWarmup(samplingWarmup, median * count, count, opts, at);
           }
-          if (at < samplingWarmup.deadline) {
+          if (at < warmUntil) {
             // A callee or a collection can invalidate the first compilation during warmup.
             if (mayRecompile && optimization?.tier(fn) !== 'TurboFan') {
               mayRecompile = false;
@@ -802,9 +806,17 @@ export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Prom
             }
             return false;
           }
-          if (deferredCompiler) requestedTurboFan = deferredCompiler.compile(fn);
+          if (deferredCompiler) {
+            requestedTurboFan = deferredCompiler.compile(fn);
+            deferredCompiler = undefined;
+          }
           const readyAt = now();
           workload = observeWorkload(optimization?.tier(fn), readyAt);
+          // A Maglev workload can still promote while its warmed calls are running.
+          if (requestedTurboFan && workload?.tier === 'Maglev' && readyAt < tierDeadline) {
+            samplingWarmup.deadline = tierDeadline;
+            return false;
+          }
           benchmark = readBenchmark(readyAt);
           deopts?.start();
           observation.start();
