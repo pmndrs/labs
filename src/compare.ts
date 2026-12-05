@@ -580,9 +580,12 @@ export function compare(
         }
 
         if (base.batch !== undefined && run.batch !== undefined && base.batch !== run.batch) {
-          environmentWarnings.push(
-            `${[key_.file, trial.groupName, run.name].filter(Boolean).join(' / ')} changed from ${base.batch ? 'batched to unbatched' : 'unbatched to batched'} sampling. Pin the same mode with .batch() for a like-for-like comparison.`
-          );
+          benches.push({
+            kind: 'skipped',
+            key: key_,
+            reason: `sampling changed from ${base.batch ? 'batched to unbatched' : 'unbatched to batched'}. Pin the same mode with .batch() to compare timings.`,
+          });
+          continue;
         }
 
         const benchData = {
