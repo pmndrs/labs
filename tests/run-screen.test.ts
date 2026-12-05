@@ -339,7 +339,7 @@ describe('run report', () => {
     {
       name: 'unsettled',
       change: { unsettled: true },
-      line: 'timings varied at the end of warm-up',
+      line: /timings varied at the end of warm-up.*min detectable change/,
     },
     {
       name: 'nondeterministic',

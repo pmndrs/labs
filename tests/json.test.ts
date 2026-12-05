@@ -264,6 +264,19 @@ describe('agent output', () => {
     expect(verdict(steady.map((m) => m * 1.2)).verdict).toBe('slower');
   });
 
+  it('keeps the warmup warning and reports precision from the available block medians', () => {
+    for (const medians of [steady, scattered, [100]]) {
+      const saved = result('warmup', medians);
+      const before = runJson(saved, config, true).benches[0];
+      saved.files[0].benchmarks[0].runs[0].stats!.unsettled = true;
+      expect(runJson(saved, config, true).benches[0]).toMatchObject({
+        status: 'warning',
+        problem: 'unsettled',
+        minDetectableChange: before.minDetectableChange,
+      });
+    }
+  });
+
   it('judges interleaved runs by the drift between paired blocks', () => {
     const together = [{ file: 'a.bench.ts', runFreq: 4, postFreq: 3.2 }];
     const apart = [{ file: 'a.bench.ts', runFreq: 3.6, postFreq: 3.2 }];
