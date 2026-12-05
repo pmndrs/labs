@@ -776,6 +776,7 @@ export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Prom
           1,
           Math.ceil(opts.warmup_time / (2 * opts.warmup_samples * Math.max(single, 1)))
         );
+        let mayRecompile = verifiedTurboFan;
         settle = true;
         entry.settle = (_, count) => {
           const at = now();
@@ -784,7 +785,15 @@ export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Prom
             const median = samples.subarray(0, count).sort()[count >> 1];
             recordWarmup(samplingWarmup, median * count, count, opts, at);
           }
-          if (at < samplingWarmup.deadline) return false;
+          if (at < samplingWarmup.deadline) {
+            // A callee or a collection can invalidate the first compilation during warmup.
+            if (mayRecompile && optimization?.tier(fn) !== 'TurboFan') {
+              mayRecompile = false;
+              compiler?.compile(fn);
+              samplingWarmup = createWarmup(samplingWarmup.deadline, opts.warmup_samples, at);
+            }
+            return false;
+          }
           workload = observeWorkload(optimization?.tier(fn), at);
           benchmark = readBenchmark(at);
           deopts?.start();
