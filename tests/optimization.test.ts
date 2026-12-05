@@ -459,6 +459,35 @@ describe('observed optimization tiers', () => {
     expect(JSON.parse(output.stdout)).toEqual({ samples: Array(8).fill(70_000), tier: 'TurboFan' });
   });
 
+  it('recovers a prepared workload that loses its tier during unbatched warmup', () => {
+    const output = spawnSync(
+      process.execPath,
+      [
+        '--allow-natives-syntax',
+        '--no-concurrent-recompilation',
+        '--input-type=module',
+        '--eval',
+        `import { measure } from ${JSON.stringify(new URL('../src/bench/lib/measure.ts', import.meta.url).href)};
+      let clock = 0, dropped = false;
+      function work() { clock += 100_000; }
+      function now() {
+        if (!dropped && clock >= 40e6 && %ActiveTierIsTurbofan(work)) {
+          %DeoptimizeFunction(work);
+          dropped = true;
+        }
+        return clock;
+      }
+      const stats = await measure(work, {
+        batch: false, now, gc: false, heap: false, min_samples: 8, max_samples: 8, min_cpu_time: 0,
+      });
+      console.log(JSON.stringify({ dropped, tier: stats.optimization.benchmark[0].tier }));`,
+      ],
+      { encoding: 'utf8', timeout: 30_000 }
+    );
+    expect(output.status, output.stderr).toBe(0);
+    expect(JSON.parse(output.stdout)).toEqual({ dropped: true, tier: 'TurboFan' });
+  });
+
   it.skipIf(bun.status !== 0)('matches the executing unbatched JSC benchmark', () => {
     const output = spawnSync(
       bun.stdout.trim(),
