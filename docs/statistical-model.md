@@ -8,6 +8,8 @@ The first block runs until it reaches both the time budget and the minimum sampl
 
 ## How a verdict is calculated
 
+Saved runs must match on CPU model, architecture, and runtime. Labs skips a benchmark’s timing comparison if batching or GC observation differs between runs, or if there are too few blocks for the test to reach the configured significance level.
+
 1. A two-sided Mann–Whitney U test compares the ranks of the two sets of block medians. With up to 50 blocks combined, Labs computes an exact permutation p-value that accounts for tied ranks. Larger comparisons use a normal approximation with tie and continuity corrections.
 2. The Hodges–Lehmann estimator measures the size of the change. Labs divides each candidate median by each positive baseline median, takes the median of those ratios, and subtracts one. Positive values mean the candidate took longer.
 
