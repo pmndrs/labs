@@ -163,6 +163,8 @@ export interface Stats {
   snapshot?: Snapshot;
   unsettled?: boolean;
   varyingOutput?: boolean;
+  /** Calibrated minimum in ns for unbatched samples when a block's median falls below it. */
+  clockFloor?: number;
   optimization?: OptimizationStats;
   /** Elapsed ns until optimization was verified or warmup timings agreed. */
   warmup?: {
@@ -240,7 +242,7 @@ export interface MeasureOptions {
   batch?: boolean;
   /** Consecutive stable warm-up windows. Zero disables warm-up after the first call. */
   warmup_samples?: number;
-  /** Wall-time budget in ns for warm-up, including parameter and after hooks. */
+  /** Wall-time budget in ns for warm-up, including per-call hooks and parameter setup. */
   warmup_time?: number;
   warmup_settle?: number;
   /** Target measured duration in ns of each warm-up window. */

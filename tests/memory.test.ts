@@ -80,9 +80,6 @@ describe('memory diagnostics', () => {
       let teardowns = 0;
       let parameters = 0;
       let calls = 0;
-      let pending = 0;
-      let maxPending = 0;
-      let cleanups = 0;
       const seen = new Set<number>();
 
       const stats = await measure(
@@ -94,13 +91,8 @@ describe('memory diagnostics', () => {
               expect(seen.has(parameter)).toBe(false);
               seen.add(parameter);
               calls++;
-              maxPending = Math.max(maxPending, ++pending);
               clock++;
               return parameter;
-            },
-            after: () => {
-              pending = 0;
-              cleanups++;
             },
           };
           teardowns++;
@@ -127,14 +119,62 @@ describe('memory diagnostics', () => {
       expect(stats.plan!.samples).toBe(3);
       expect(calls).toBe(1 + 6 * callsPerSample);
       expect(parameters).toBe(calls);
-      expect(maxPending).toBe(callsPerSample);
-      expect(cleanups).toBe(7);
-      expect(pending).toBe(0);
       expect(setups).toBe(1);
       expect(teardowns).toBe(1);
       expect(stats.snapshot).toBe(1);
     }
   );
+
+  it('pairs async hooks through warmup, sampling and heap diagnostics', async () => {
+    let clock = 0;
+    let bytes = 0;
+    let calls = 0;
+    let phase = 'idle';
+    const stats = await measure(
+      function* () {
+        yield {
+          before: async () => {
+            await Promise.resolve();
+            expect(phase).toBe('idle');
+            phase = 'prepared';
+            clock += 100;
+            bytes += 128;
+          },
+          0: () => {
+            expect(phase).toBe('prepared');
+            return 16;
+          },
+          bench: async (amount: number) => {
+            expect(phase).toBe('prepared');
+            phase = 'ran';
+            calls++;
+            clock += 10;
+            bytes += amount;
+          },
+          after: async () => {
+            await Promise.resolve();
+            expect(phase).toBe('ran');
+            phase = 'idle';
+            clock += 100;
+            bytes = 0;
+          },
+        };
+      },
+      {
+        now: () => clock,
+        gc: false,
+        heap: () => bytes,
+        warmup_time: 1_000,
+        min_samples: 3,
+        min_cpu_time: 0,
+      }
+    );
+
+    expect(stats.samples).toEqual([10, 10, 10]);
+    expect(stats.heap).toEqual({ min: 16, max: 16, p50: 16 });
+    expect(calls).toBeGreaterThan(1 + 2 * stats.ticks);
+    expect(phase).toBe('idle');
+  });
 
   it('keeps heap diagnostics and their work outside manual timing', async () => {
     let clock = 0;

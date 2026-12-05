@@ -301,6 +301,7 @@ function mergeStats(list: Stats[], calibrationRates: number[]): Stats {
   const gcs = list.map((s) => s.gc).filter((gc) => gc && 'total' in gc) as GcStats[];
   const medians = list.map((s) => s.p50);
   const vrams = list.flatMap((s) => (s.vram === undefined ? [] : [s.vram]));
+  const clockFloor = Math.max(...list.map((s) => s.clockFloor ?? 0));
 
   return {
     ...list[0],
@@ -314,6 +315,7 @@ function mergeStats(list: Stats[], calibrationRates: number[]): Stats {
     p999: percentile(samples, 0.999),
     avg: samples.reduce((a, v) => a + v, 0) / samples.length,
     ticks: list.reduce((a, s) => a + s.ticks, 0),
+    ...(clockFloor > 0 ? { clockFloor } : {}),
     ...(heaps.length === list.length ? { heap: mergeRange(heaps) } : {}),
     ...(gcs.length === list.length ? { gc: mergeGc(gcs) } : {}),
     ...(vrams.length === list.length

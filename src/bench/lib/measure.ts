@@ -16,6 +16,7 @@ import {
 } from './runtime.ts';
 import { toSnapshot } from './snapshot.ts';
 import { batchSize, defaults } from './constants.ts';
+import { calibrateClock } from './clock.ts';
 import { createWarmup, isWarmupDone, isWarmupUnsettled, recordWarmup } from './warmup.ts';
 import { memoryPass } from './memory.ts';
 import { computePass, freshShader, gpuDevice, meterAllocations, renderPass } from './gpu.ts';
@@ -136,6 +137,7 @@ export async function benchGenerator(gen: (...args: any[]) => any, opts: any = {
     if (!n.value?.heap && null != n.value?.heap) opts.heap = false;
     opts.concurrency ??= n.value?.concurrency ?? opts.args?.concurrency;
     if (!n.value?.counters && null != n.value?.counters) opts.$counters = false;
+    if (n.value?.before) opts.before = n.value.before;
     if (n.value?.after) opts.after = n.value.after;
 
     const hook = n.value?.snapshot;
@@ -219,6 +221,14 @@ export async function benchGenerator(gen: (...args: any[]) => any, opts: any = {
  */
 export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Promise<Stats> {
   defaults(opts);
+  if (opts.before && 'function' !== typeof opts.before)
+    throw new TypeError('expected before to be a function');
+  if (opts.after && 'function' !== typeof opts.after)
+    throw new TypeError('expected after to be a function');
+  const hasHooks = !!(opts.before || opts.after);
+  if (hasHooks && opts.concurrency !== 1)
+    throw new TypeError('expected concurrency: 1 with before or after hooks');
+
   const now: () => number = opts.now;
   const consume = opts.$consume ?? do_not_optimize;
   const started = now();
@@ -228,7 +238,6 @@ export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Prom
     started + opts.warmup_settle
   );
   let async = false;
-  let batch = false;
   let single = 0;
   const params: string[] = Object.keys(opts.params);
   let workload: OptimizationSample | null = null;
@@ -240,6 +249,7 @@ export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Prom
   {
     const $p = Array.from({ length: params.length }, () => 0);
 
+    if (opts.before) await opts.before();
     for (let o = 0; o < params.length; o++) {
       $p[o] = await opts.params[o]();
     }
@@ -271,6 +281,7 @@ export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Prom
       let duration = 0;
       let iterations = 0;
       while (iterations < limit && now() < warmup.deadline) {
+        if (opts.before) await opts.before();
         for (let oo = 0; oo < params.length; oo++) {
           $p[oo] = await opts.params[oo]();
         }
@@ -310,7 +321,8 @@ export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Prom
     // without agreeing and still deserve the top tier.
     if (!opts.manual && prepared) {
       // A replayed block makes the calls the pilot made to estimate its batch
-      if (opts.batch_samples && now() < warmup.deadline) await warmCalls(batchSize(opts, single));
+      if (!hasHooks && opts.batch_samples && now() < warmup.deadline)
+        await warmCalls(batchSize(opts, single));
       if (compiler?.compile(fn)) {
         requestedTurboFan = true;
         await warmCalls(1);
@@ -322,17 +334,12 @@ export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Prom
         single = warmup.single;
       }
     }
-    batch = single <= opts.batch_threshold;
   }
 
-  if (opts.batch !== undefined) batch = !!opts.batch;
+  const batch = !hasHooks && !opts.manual && (opts.batch ?? single <= opts.batch_threshold);
+  if (opts.manual) opts.concurrency = 1;
 
-  if (opts.manual) {
-    batch = false;
-    opts.concurrency = 1;
-  }
-
-  let batchSamples: number = opts.batch_samples ?? (batch ? batchSize(opts, single) : 0);
+  let batchSamples: number = batch ? (opts.batch_samples ?? batchSize(opts, single)) : 0;
   if (batch && batchSamples < 1)
     throw new TypeError('expected at least one iteration per batched sample');
 
@@ -351,7 +358,6 @@ export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Prom
       if (value !== void 0) consume(value);
     }
     batchSamples = batchSize(opts, (now() - t0) / batchSamples);
-    if (opts.after) await opts.after();
   }
 
   const call = (concurrency: number, unroll?: number): string => {
@@ -395,7 +401,7 @@ export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Prom
   // below `batch_floor` rebuilds the loop once with a batch sized from them.
   let resizable = opts.batch_samples === undefined && !params.length;
   for (;;) {
-    const prepare = !params.length
+    const prepareParams = !params.length
       ? ''
       : !batch
         ? Array.from({ length: params.length }, (_, p) =>
@@ -418,6 +424,7 @@ export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Prom
           ).join('\n')}
         }
       `;
+    const prepare = opts.before ? `await $before();\n${prepareParams}` : prepareParams;
     const body = `
     ${!opts.manual ? '' : 'let t2 = 0;'}
     ${
@@ -436,7 +443,8 @@ export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Prom
   `;
     const collect = !!(opts.gc && !opts.gc.fallback);
     const samples = createSamples(opts.max_samples);
-    const observer = opts.sample_gc ? await GcObservation.create() : undefined;
+    // Block-wide observation would count collections during the hooks.
+    const observer = opts.sample_gc && !hasHooks ? await GcObservation.create() : undefined;
     const observation = new GcScope(observer);
     const awaitGcOutsideLoop = !opts.heap;
     const after = !opts.after ? '' : 'await $after();';
@@ -483,6 +491,7 @@ export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Prom
       '$params',
       '$counters',
       '$consume',
+      '$before',
       '$after',
       '$summary',
       '$observation',
@@ -597,6 +606,7 @@ export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Prom
         opts.params,
         opts.$counters,
         consume,
+        opts.before,
         opts.after,
         summarize,
         observation,
@@ -759,9 +769,14 @@ export async function benchFn(fn: (...args: any[]) => any, opts: any = {}): Prom
         harness = readHarness();
         benchmark = readBenchmark(entry.at);
       }
+      const clockFloor =
+        hasHooks && !opts.manual
+          ? (opts.batch_floor ?? (now === runtimeNow ? calibrateClock().batch_floor : undefined))
+          : undefined;
       const measured = {
         kind: 'fn' as const,
         debug: loop.toString(),
+        ...(clockFloor !== undefined && recorded.p50 < clockFloor ? { clockFloor } : {}),
         ...(!optimizedAt && isWarmupUnsettled(samplingWarmup, opts) ? { unsettled: true } : {}),
         ...(optimizedAt || samplingWarmup.settledAt
           ? {

@@ -252,24 +252,52 @@ describe('heap accounting', () => {
 });
 
 describe('sample lifecycle', () => {
-  it('runs the after hook before any measured sample sees the re-timing batch', async () => {
-    let pending = 0;
-    let maxPending = 0;
-    const stats = await measure(function* () {
-      yield {
-        bench: () => {
-          pending++;
-          maxPending = Math.max(maxPending, pending);
-          return pending;
-        },
-        after: () => {
-          pending = 0;
-        },
-      };
-    }, fast);
+  it.each(['before', 'after'] as const)(
+    'drains a fresh queue on every call with %s',
+    async (hook) => {
+      let clock = 0;
+      const benchmark = new B('drain queue', function* () {
+        const queue: number[] = [];
+        const fill = () => {
+          queue.push(1, 2, 3);
+          clock += 1_000;
+        };
+        if (hook === 'after') fill();
 
-    expect(stats.plan?.batch).toBe(true);
-    expect(maxPending).toBeLessThanOrEqual(stats.plan!.batch_samples);
+        yield {
+          [hook]: fill,
+          bench: () => {
+            while (queue.length) {
+              queue.pop();
+              clock += 10;
+            }
+          },
+        };
+      });
+      const tune = {
+        now: () => clock,
+        gc: false,
+        heap: false,
+        warmup_samples: 0,
+        min_samples: 3,
+        min_cpu_time: 0,
+      };
+      const pilot = (await benchmark.run(true, tune)).runs[0].stats!;
+      const replay = (await benchmark.run(true, tune, [pilot.plan])).runs[0].stats!;
+
+      for (const stats of [pilot, replay]) {
+        expect(stats.plan?.batch).toBe(false);
+        expect(stats.ticks).toBe(3);
+        expect(stats.samples).toEqual([30, 30, 30]);
+      }
+    }
+  );
+
+  it.each(['before', 'after'] as const)('rejects concurrent calls with %s', async (hook) => {
+    const benchmark = new B('concurrent work', function* () {
+      yield { [hook]: () => {}, bench: () => {}, concurrency: 2 };
+    });
+    await expect(benchmark.run(true)).rejects.toThrow('expected concurrency: 1');
   });
 });
 

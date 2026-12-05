@@ -1,12 +1,13 @@
 import type { GcMode, OptimizationStats, OptimizationTier, Stats } from './types.ts';
+import { formatNs } from '../utils/units.ts';
 
 /** Compare timings with the empty benchmark measured in the same mode. */
 export function isLikelyOptimizedOut(
-  stats: Pick<Stats, 'kind' | 'avg'>,
+  stats: Pick<Stats, 'kind' | 'avg' | 'clockFloor'>,
   gcMode: GcMode,
   noop?: Partial<Record<'fn' | 'fn_gc', Pick<Stats, 'avg'>>>
 ): boolean {
-  if (stats.kind === 'gpu') return false;
+  if (stats.kind === 'gpu' || stats.clockFloor !== undefined) return false;
   const mode = gcMode === true || gcMode === 'inner' ? 'fn_gc' : 'fn';
   return stats.avg < 1.42 * (noop?.[mode]?.avg ?? 0);
 }
@@ -69,7 +70,12 @@ export function samplingTiers(optimization: Stats['optimization']) {
   return summary ? [summary] : [];
 }
 
-export function samplingWarning(stats?: Pick<Stats, 'optimization'>) {
+export function samplingWarning(stats?: Pick<Stats, 'optimization' | 'clockFloor'>) {
+  if (stats?.clockFloor !== undefined)
+    return {
+      problem: 'clock-resolution',
+      message: `sample median below the calibrated clock minimum (${formatNs(stats.clockFloor)})`,
+    } as const;
   const optimization = stats?.optimization;
   const tiers = samplingTiers(optimization);
   if (tiers.length > 1) return { problem: 'mixed-tiers', message: tiers.join('  ') } as const;
