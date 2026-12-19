@@ -65,7 +65,7 @@ In an interactive terminal, a live view shows each benchmark's progress while it
 
 </details>
 
-<img src="docs/images/bench.png" width="760" alt="Labs run view with a benchmark list, timing measurements, sample histogram, garbage collection, heap per iteration, and run consistency" />
+<img src="docs/images/bench.png" width="760" alt="Labs run view showing the timing histogram, garbage collection, heap use, and consistency across eight runs of a single pose copy" />
 
 <details>
 <summary>How to read the results</summary>
@@ -101,7 +101,7 @@ bench --against main
 bench --against ../wt-a --candidate ../wt-b
 ```
 
-<img src="docs/images/compare.png" width="760" alt="Labs comparison view with a benchmark list, baseline and candidate measurements, run consistency, and a 95% confidence interval" />
+<img src="docs/images/compare.png" width="760" alt="Labs comparison showing a 51.7% drop in time per pose copy, with both timing distributions and a 95% confidence interval" />
 
 <details>
 <summary>How to read the results</summary>
@@ -126,7 +126,7 @@ bench inspect
 
 Select a benchmark to see findings by file and line. Use `bench inspect --json --bytecode` to share them with an agent.
 
-<img src="docs/images/inspect.png" width="760" alt="Labs inspect view with a benchmark list and, for the selected bench, the tiers it reached, the calls that were inlined or refused, a megamorphic property access, and two deopts with their reasons and positions" />
+<img src="docs/images/inspect.png" width="760" alt="Labs inspect view showing a TurboFan deoptimization warning, compiler tiers, and four inlined calls for the shape change benchmark" />
 
 <details>
 <summary>How to read the results</summary>
@@ -202,7 +202,9 @@ bench flight --runtime chrome --quick --no-save # Preview one replay
 bench flight --runtime chrome --against main    # Compare with main
 ```
 
-Results show FPS, frame time percentiles, and long gaps. Graphs plot frame intervals, work time, and GPU time when available. See the [frame examples](examples/frames).
+Results show FPS, frame time percentiles, long frames, and stutter. The graph overlays CPU time (yellow) and GPU time (magenta, when available) on frame time (cyan). The dashed line marks the frame budget. See the [frame examples](examples/frames).
+
+<img src="docs/images/frame.png" width="760" alt="Labs frame graph showing a CPU spike near frame 90 that pushes frame time above the 16.67 ms budget despite an average of 60 FPS" />
 
 <details>
 <summary>Frame options</summary>
