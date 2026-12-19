@@ -106,7 +106,7 @@ bench --against ../wt-a --candidate ../wt-b
 <details>
 <summary>How to read the results</summary>
 
-- **baseline p50** and **candidate p50** show the median time across fresh runs. **est. change** compares every candidate run with every baseline run. Negative means faster, positive means slower.
+- **baseline p50** and **candidate p50** show the median time across fresh runs. **change** compares every candidate run with every baseline run. Negative means faster, positive means slower.
 - **faster** and **slower** require a statistically significant change of at least 5% by default. **neutral** means no clear change was found. **inconclusive** means the run could have missed a change of that size.
 - **sample times** shows both distributions on the same scale. Cyan is the baseline and magenta is the candidate. Further left means faster.
 - **p99** shows the 99th percentile time. **gc/iter** and **gc max** show GC time per iteration and the longest observed collection. **heap/iter** estimates bytes allocated per iteration.

@@ -173,7 +173,7 @@ describe('comparing blocked results', () => {
       colors: false,
     });
     const screen = frame.lines.join('\n');
-    expect(screen).toMatch(/benchmark +baseline p50 +candidate p50 +est\. change +verdict/);
+    expect(screen).toMatch(/benchmark +baseline p50 +candidate p50 +change +verdict/);
     expect(screen).toMatch(/unit +150.00 ns +225.00 ns +\+68.8% +slower/);
     expect(screen.match(/\+68\.8%/g)).toHaveLength(1);
     expect(screen).not.toContain('+50.0%');

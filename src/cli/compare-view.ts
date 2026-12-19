@@ -388,7 +388,7 @@ export function renderCompareView(
   listRow(
     header,
     'benchmark',
-    wide ? ['baseline p50', 'candidate p50', 'est. change', 'verdict'] : ['est. change', 'verdict'],
+    wide ? ['baseline p50', 'candidate p50', 'change', 'verdict'] : ['change', 'verdict'],
     wide ? [CYAN, MAGENTA, GRAY, GRAY] : [GRAY, GRAY]
   );
   const entries: Array<{ text?: string; color?: string; index?: number }> = [];
