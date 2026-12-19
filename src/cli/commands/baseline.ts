@@ -16,9 +16,9 @@ export async function runBaselineCommand(ctx: CLIContext, name?: string): Promis
     return;
   }
 
-  const results = listResults(ctx.labsDir);
+  const results = listResults(ctx.labsDir).filter((r) => r.blocks !== 1);
   if (results.length === 0) {
-    console.log(`${DIM}No saved results${RESET}`);
+    console.log(`${DIM}No full runs available as a baseline${RESET}`);
     return;
   }
 

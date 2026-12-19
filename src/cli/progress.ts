@@ -1,5 +1,6 @@
 import { createRequire } from 'node:module';
 import type { WriteStream } from 'node:tty';
+import type { BlockJob } from '../bench/types.ts';
 import type { Runtime } from '../config.ts';
 import { median } from '../stats.ts';
 import { CYAN, DARK_GRAY, GRAY, GREEN, RED, YELLOW } from '../utils/ansi.ts';
@@ -9,12 +10,16 @@ import { runtimeLabel, clockBadge } from './utils.ts';
 
 const { version } = createRequire(import.meta.url)('../../package.json') as { version: string };
 
+type ProgressJob = Pick<BlockJob, 'index' | 'name' | 'group'> & { cases: number } & Partial<
+    Pick<BlockJob, 'gpu' | 'frames'>
+  >;
+
 /** Events a worker writes as JSON lines while it runs one bench file. */
 export type ProgressEvent =
   | {
       type: 'start';
       blocks: number;
-      benches: Array<{ index: number; name: string; group: string; cases: number; gpu?: boolean }>;
+      benches: ProgressJob[];
     }
   | { type: 'bench'; index: number; block: number }
   | {
@@ -31,13 +36,8 @@ export interface BenchStatus {
   message: string;
 }
 
-interface BenchProgress {
-  index: number;
-  name: string;
-  group: string;
-  cases: number;
+interface BenchProgress extends ProgressJob {
   running: boolean;
-  gpu?: boolean;
   medians: number[];
   durations: number[];
   error?: string;
@@ -230,7 +230,7 @@ export function renderProgress(
             : '';
       body.push((canvas, y) => {
         canvas.put(y, x, symbol, color, 1);
-        const badge = clockBadge(!!bench.gpu);
+        const badge = clockBadge(!!bench.gpu, bench.frames);
         canvas.put(y, x + 2, badge.text, badge.style, 5);
         canvas.put(
           y,

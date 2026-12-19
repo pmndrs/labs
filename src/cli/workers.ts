@@ -1,3 +1,4 @@
+import { randomInt, randomUUID } from 'node:crypto';
 import { type ChildProcess, spawn } from 'node:child_process';
 import type { ProgressEvent } from './progress.ts';
 
@@ -32,16 +33,15 @@ function readLines(stream: NodeJS.ReadableStream, onLine: (line: string) => void
 }
 
 /**
- * Runs bench workers together under the turn protocol. Each worker is spawned
- * with an IPC channel, sends `turn` before every measurement, and holds the
- * CPU until its next request or exit. Turns go to the longest waiting worker,
- * so two workers alternate and their blocks interleave in time. A single
- * worker simply runs through. Rejects when any worker exits unsuccessfully.
- * Diagnostic turns wait until every worker has finished timing.
+ * A worker holds the CPU until its next request or exit. Microbenchmarks
+ * alternate turns. Matching frame replays run consecutively in random order.
+ * Diagnostics wait until both workers finish measuring.
  */
 export function runWorkers(specs: WorkerSpec[]): Promise<void> {
   return new Promise((resolve, reject) => {
     const waiting: ChildProcess[] = [];
+    const blocks = new Map<ChildProcess, { block: number; key: string }>();
+    const pairs = new Map<ChildProcess, string>();
     const diagnosing = new Set<ChildProcess>();
     let holder: ChildProcess | null = null;
     let alive = specs.length;
@@ -49,9 +49,22 @@ export function runWorkers(specs: WorkerSpec[]): Promise<void> {
 
     const dispatch = () => {
       if (holder || waiting.length !== alive) return;
+      const [a, b] = waiting.map((child) => blocks.get(child));
+      if (a && b && !pairs.size) {
+        // Advance only the earlier job until the two schedules meet.
+        if (a.block > b.block || (a.block === b.block && a.key > b.key)) waiting.reverse();
+        else if (a.key && a.key === b.key && a.block === b.block) {
+          const pair = randomUUID();
+          for (const child of waiting) pairs.set(child, pair);
+          if (randomInt(2)) waiting.reverse();
+        }
+      }
       const next = waiting.findIndex((child) => !diagnosing.has(child));
       holder = waiting.splice(next === -1 ? 0 : next, 1)[0];
-      holder.send('go');
+      const pair = pairs.get(holder);
+      pairs.delete(holder);
+      blocks.delete(holder);
+      holder.send(pair ? { pair } : 'go');
     };
 
     const release = (child: ChildProcess) => {
@@ -86,7 +99,8 @@ export function runWorkers(specs: WorkerSpec[]): Promise<void> {
           reportedError = message.message;
           return;
         }
-        if (message !== 'turn' && message !== 'diagnostics') return;
+        if (message?.type === 'block') blocks.set(child, message);
+        else if (message !== 'turn' && message !== 'diagnostics') return;
         if (message === 'diagnostics') diagnosing.add(child);
         release(child);
         waiting.push(child);
@@ -97,6 +111,8 @@ export function runWorkers(specs: WorkerSpec[]): Promise<void> {
         if (finished) return;
         finished = true;
         release(child);
+        pairs.delete(child);
+        blocks.delete(child);
         if (err && spec.name) err.message = `${spec.name}: ${err.message}`;
         failure ??= err;
         if (--alive === 0) {

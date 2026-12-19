@@ -32,3 +32,15 @@ With complete calibration data and median rates more than 2% apart, Labs retests
 - **Minimum detectable change** estimates how much change the run could resolve. For each version, Labs measures the relative spread of its block medians as `1.4826 × MAD / median`, where MAD is the median absolute deviation. It estimates resolution as `2.8 × spread × √(2 / blocks)` and reports the larger of the two estimates.
 
 The resolution formula is a planning estimate based on 5% significance and 80% power for equal-sized groups. Each benchmark has its own p-value, without a suite-wide adjustment for multiple comparisons.
+
+## Frame replays
+
+Live runs probe idle callbacks before setup. A browser target must divide the callback rate evenly, allowing up to 0.5% error capped at 0.49 Hz. Labs retries an unsupported target once. Explicit targets accumulate elapsed time between callbacks. Each callback runs at most one fixed step, so stalls remain visible without skipping inputs or adding catch-up frames.
+
+Labs matches cases by name and checks their arguments and inputs. `--against` compares CPU calibration within pairs. Independent runs use the range across replays of the same case. Drift above 5% flags instability and preserves the verdict.
+
+One fresh scene contributes one observation. Choose the metric before running. Work and GPU use the replay median. Interval uses elapsed time divided by the number of frames. Stutter sums the time above one target period for each gap of at least 1.5 periods. At 60 Hz this counts gaps of 25 ms or longer. Zero stutter is valid only when every replay has measurable elapsed time. A long gap does not establish a dropped image or its cause.
+
+The estimate is the difference in mean observations. Labs tests its absolute value by swapping labels within randomized pairs or reassigning labels across independent runs. It enumerates up to 65,536 assignments, then uses 65,535 reproducible random assignments plus the observed one. A speed verdict requires significance and a change of at least `minDelta` times the baseline, or `minDelta` times one frame period for stutter. Too few runs or a large but uncertain change gives an inconclusive verdict.
+
+The graph and percentiles use all recorded frames. The last interval ends at the next callback without advancing the scene. Work measures synchronous elapsed time. Work and frame intervals use the same clock as microbenchmarks. WebGPU uses the same pass timestamps as `bench.gpu`, with one submission per frame and one readback after the replay. [WebGL 2 timer queries](https://registry.khronos.org/webgl/extensions/EXT_disjoint_timer_query_webgl2/) are read back after sampling. Disjoint or unavailable queries cannot support a GPU verdict.

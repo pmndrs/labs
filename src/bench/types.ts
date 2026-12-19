@@ -10,6 +10,8 @@ export interface BlockPlan {
   batch_unroll: number;
   /** Untrimmed sample count the pilot collected and each block replays. */
   samples: number;
+  /** Native callback rate used for the fixed simulation clock. */
+  frameHz?: number;
   /** Replay target recorded by older pilot-based plans. */
   targetTier?: OptimizationTier;
 }
@@ -145,7 +147,8 @@ export interface Stats {
   samples: number[];
   /** Hardware counters supplied by the runtime backend. */
   counters?: any;
-  kind: 'fn' | 'yield' | 'gpu';
+  kind: 'fn' | 'yield' | 'gpu' | 'frames';
+  frames?: import('./frames.ts').FrameProfile;
   min: number;
   max: number;
   avg: number;
@@ -161,6 +164,8 @@ export interface Stats {
   plan?: BlockPlan;
   /** Output compared with the baseline. */
   snapshot?: Snapshot;
+  /** Frame outputs that differ exactly from the first replay, before tolerance is applied. */
+  snapshotVariants?: Snapshot[];
   unsettled?: boolean;
   /** A sustained shift in sample timings. Absent when there were too few samples to check. */
   timingShift?: boolean;
@@ -212,18 +217,16 @@ export interface GpuState {
   get(name: string): any;
 }
 /** A GPU bench yields a pass timed on the GPU or a self-timed duration. */
-export type GpuYield =
-  | ({ compute: (pass: GPUComputePassEncoder) => void } & Record<string, unknown>)
-  | ({ render: GPURenderPassDescriptor; draw: (pass: GPURenderPassEncoder) => void } & Record<
-      string,
-      unknown
-    >)
-  | ({ time: () => number | Promise<number> } & Record<string, unknown>);
+export type GpuYield = (
+  import('./lib/gpu.ts').GpuPass<void, void> | { time: () => number | Promise<number> }
+) &
+  Record<string, unknown>;
 export type GpuGeneratorBench = (
   state: GpuState
 ) => Generator<GpuYield, any, any> | AsyncGenerator<GpuYield, any, any>;
 
 export interface MeasureOptions {
+  $frames?: import('./frames.ts').FrameOptions<unknown>;
   now?: () => number;
   sample_gc?: boolean;
   heap?: (() => number) | null | false;
@@ -297,6 +300,16 @@ export interface Context {
   runtime: string | null;
   cpu: { freq: number; name: string | null };
   noop: { fn?: Stats; fn_gc?: Stats };
+}
+
+export interface BlockJob {
+  index: number;
+  name: string;
+  group: string;
+  names: string[];
+  gc: boolean;
+  gpu: boolean;
+  frames: boolean;
 }
 
 export interface RunOptions {

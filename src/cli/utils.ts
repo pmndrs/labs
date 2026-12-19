@@ -2,7 +2,8 @@ import type { GitInfo } from '../store.ts';
 import { BADGE, ORCHID, RED, RESET, STEEL } from '../utils/ansi.ts';
 
 /** The clock a bench is timed on, as a badge between its status and its name. */
-export function clockBadge(gpu: boolean): { text: string; style: string } {
+export function clockBadge(gpu: boolean, frames = false): { text: string; style: string } {
+  if (frames) return { text: 'frame', style: BADGE + STEEL };
   return { text: gpu ? ' gpu ' : ' cpu ', style: BADGE + (gpu ? ORCHID : STEEL) };
 }
 

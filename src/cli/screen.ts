@@ -33,7 +33,8 @@ export function openReportScreen(
   render: (state: TerminalViewState) => TerminalFrame,
   count: number,
   input: ReadStream = process.stdin,
-  output: WriteStream = process.stdout
+  output: WriteStream = process.stdout,
+  cycle?: (selected: number, direction: 1 | -1) => boolean
 ): Promise<void> {
   return new Promise((resolve, reject) => {
     const wasRaw = input.isRaw;
@@ -96,9 +97,10 @@ export function openReportScreen(
       finish();
     }
 
-    function draw() {
+    function draw(direction?: 1 | -1) {
       if (!active) return;
       try {
+        if (direction) detailOffset = cycle?.(selected, direction) ? 0 : detailOffset + direction;
         frame = render({
           columns: output.columns || 80,
           rows: output.rows || 24,
@@ -119,6 +121,7 @@ export function openReportScreen(
     function onKey(text: string, key: Key) {
       if (key.ctrl && key.name === 'c') return onInterrupt();
       if (key.name === 'escape' || text === 'q' || (key.ctrl && key.name === 'd')) return finish();
+      if (key.name === 'left' || key.name === 'right') return draw(key.name === 'left' ? -1 : 1);
       const previous = selected;
       if (key.name === 'up') selected--;
       else if (key.name === 'down') selected++;
@@ -128,8 +131,8 @@ export function openReportScreen(
         selected = 0;
         listOffset = 0;
       } else if (key.name === 'end') selected = count - 1;
-      else if (text === '[' || key.name === 'left') detailOffset--;
-      else if (text === ']' || key.name === 'right') detailOffset++;
+      else if (text === '[') detailOffset--;
+      else if (text === ']') detailOffset++;
       else return;
       selected = Math.max(0, Math.min(count - 1, selected));
       if (selected !== previous) detailOffset = 0;

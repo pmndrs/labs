@@ -1,3 +1,6 @@
+import { frameComparisonReport } from './bench/format/frames.ts';
+import { compareFrames, type FrameComparison } from './frame-compare.ts';
+import { frameArgs, replayMismatch, type FrameProfile } from './bench/frames.ts';
 import { samplingWarnings } from './bench/diagnostics.ts';
 import { snapshotsDiffer } from './bench/lib/snapshot.ts';
 import {
@@ -11,14 +14,8 @@ import { type GcStats, type Snapshot, isAssertionError } from './bench/types.ts'
 import type { LabsConfig } from './config.ts';
 import { renderDistributions } from './histogram.ts';
 import { type ClassifyOptions, type Verdict, classify, median, type TimeEstimate } from './stats.ts';
-import {
-  type FreqSample,
-  type GitInfo,
-  type SavedResult,
-  arePaired,
-  isEnvironmentStable,
-  pairedFreqDrift,
-} from './store.ts';
+import { type FreqSample, type GitInfo, type SavedResult, arePaired } from './store.ts';
+import { cpuCalibration, pairedFreqDrift, CPU_DRIFT_LIMIT } from './calibration.ts';
 import { gitHint } from './cli/utils.ts';
 import { BOLD, CYAN, DARK_GRAY, DIM, GRAY, GREEN, RED, RESET, WHITE, YELLOW } from './utils/ansi.ts';
 import { formatDelta, formatP, formatTime, visibleLength } from './utils/format.ts';
@@ -31,9 +28,6 @@ type CheckResult = { ok: true } | { ok: false; reason: string };
 type EnvironmentCheck = (baseline: SavedResult, candidate: SavedResult) => CheckResult;
 
 // ─── Environment checks ──────────────────────────────────────────────────────
-
-/** Relative drift that triggers a CPU calibration warning. */
-const CLOCK_COMPARE_THRESHOLD = 0.05;
 
 // The shorter per-block probes have a different calibration offset.
 // Compare them separately from the two long readings for each file.
@@ -54,14 +48,6 @@ export const checkHardwareMatch: EnvironmentCheck = (baseline, candidate) => {
   return { ok: true };
 };
 
-function freqDrift(freqs: FreqSample[]): number {
-  if (freqs.length === 0) return 0;
-  const all = freqs.flatMap((s) => [s.runFreq, s.postFreq]);
-  const min = Math.min(...all);
-  const max = Math.max(...all);
-  return (max - min) / ((max + min) / 2);
-}
-
 // ─── Environment warnings (non-blocking) ─────────────────────────────────────
 
 type EnvironmentWarning = (baseline: SavedResult, candidate: SavedResult) => string[];
@@ -75,16 +61,18 @@ export const warnClockDrift: EnvironmentWarning = (baseline, candidate) => {
   // between their paired blocks counts. Other runs are judged on their own.
   if (arePaired(baseline, candidate)) {
     const drift = pairedFreqDrift(bFreqs, cFreqs);
-    if (drift > CLOCK_COMPARE_THRESHOLD)
+    if (drift > CPU_DRIFT_LIMIT)
       warnings.push(`CPU calibration drifted ${(drift * 100).toFixed(1)}% between paired blocks`);
   } else {
-    if (!isEnvironmentStable(baseline)) {
-      const drift = freqDrift(bFreqs);
-      warnings.push(`baseline CPU calibration drifted ${(drift * 100).toFixed(1)}% during its run`);
-    }
-    if (!isEnvironmentStable(candidate)) {
-      const drift = freqDrift(cFreqs);
-      warnings.push(`candidate CPU calibration drifted ${(drift * 100).toFixed(1)}% during its run`);
+    for (const [side, freqs] of [
+      ['baseline', bFreqs],
+      ['candidate', cFreqs],
+    ] as const) {
+      const { stable, cpuSpeedVaried } = cpuCalibration(freqs);
+      if (!stable)
+        warnings.push(
+          `${side} CPU calibration drifted ${(cpuSpeedVaried * 100).toFixed(1)}% during its run`
+        );
     }
   }
 
@@ -100,7 +88,7 @@ export const warnClockDrift: EnvironmentWarning = (baseline, candidate) => {
 
   if (bFreq > 0 && cFreq > 0) {
     const diff = Math.abs(bFreq - cFreq) / ((bFreq + cFreq) / 2);
-    if (diff > CLOCK_COMPARE_THRESHOLD) {
+    if (diff > CPU_DRIFT_LIMIT) {
       warnings.push(`CPU calibration differs by ${(diff * 100).toFixed(1)}% between runs`);
     }
   }
@@ -186,7 +174,8 @@ export interface FailedBench {
   message: string;
 }
 
-export type BenchResult = EligibleBench | SkippedBench | MissingBench | ChangedBench | FailedBench;
+export type BenchResult =
+  FrameComparison | EligibleBench | SkippedBench | MissingBench | ChangedBench | FailedBench;
 
 export interface CompareResult {
   baselineName: string;
@@ -214,12 +203,18 @@ type ComparableTrial = SavedResult['files'][number]['benchmarks'][number] | Lega
 function trialRuns(trial: ComparableTrial): Array<IndexEntry & { name: string }> {
   const alias = (trial as any).alias ?? 'anonymous';
   const runs = (trial as any).runs as Array<any> | undefined;
-  const fromStats = (name: string, stats: any, error: unknown) => ({
+  const fromStats = (name: string, stats: any, error: unknown, args?: Record<string, unknown>) => ({
     name,
     samples: Array.isArray(stats?.samples) ? stats.samples : [],
     p99: typeof stats?.p99 === 'number' ? stats.p99 : 0,
     batch: stats?.plan?.batch,
-    warnings: samplingWarnings(stats).map((warning) => warning.message),
+    frames:
+      stats?.frames && !stats.frames.args && args
+        ? { ...stats.frames, args: frameArgs(args) }
+        : stats?.frames,
+    varyingOutput: stats?.varyingOutput,
+    snapshotVariants: stats?.snapshotVariants,
+    warnings: samplingWarnings(stats, true).map((warning) => warning.message),
     ...(Array.isArray(stats?.blocks?.medians) ? { runMedians: stats.blocks.medians } : {}),
     ...(Array.isArray(stats?.blocks?.freqs) ? { calibrationRates: stats.blocks.freqs } : {}),
     ...(stats?.kind === 'gpu' ? { gpu: true } : {}),
@@ -239,7 +234,7 @@ function trialRuns(trial: ComparableTrial): Array<IndexEntry & { name: string }>
   });
 
   if (Array.isArray(runs) && runs.length > 0) {
-    return runs.map((run) => fromStats(run?.name ?? alias, run?.stats, run?.error));
+    return runs.map((run) => fromStats(run?.name ?? alias, run?.stats, run?.error, run?.args));
   }
 
   return [fromStats(alias, (trial as any).stats, (trial as any).error)];
@@ -255,6 +250,7 @@ function errorMessage(error: unknown): string {
 // ─── Index helpers ───────────────────────────────────────────────────────────
 
 interface IndexEntry {
+  frames?: FrameProfile;
   p99: number;
   samples: number[];
   gpu?: boolean;
@@ -268,7 +264,30 @@ interface IndexEntry {
   heapP50?: number;
   heapSource?: 'replay';
   snapshot?: Snapshot;
+  snapshotVariants?: Snapshot[];
+  varyingOutput?: boolean;
   error?: unknown;
+}
+
+function outputChanged(base: IndexEntry, run: IndexEntry, tolerance: number) {
+  const expected = base.snapshot;
+  if (!base.frames) {
+    return (
+      expected !== undefined &&
+      run.snapshot !== undefined &&
+      snapshotsDiffer(expected, run.snapshot, tolerance)
+    );
+  }
+
+  // Tolerance is not transitive. Check both sets of replays against one baseline.
+  return [base, run].some(({ snapshot, snapshotVariants, varyingOutput }) => {
+    if (!snapshotVariants && varyingOutput) return true;
+    if (expected === undefined || snapshot === undefined) return expected !== snapshot;
+    return (
+      snapshotsDiffer(expected, snapshot, tolerance) ||
+      snapshotVariants?.some((other) => snapshotsDiffer(expected, other, tolerance))
+    );
+  });
 }
 
 function metricChange(baseline?: number, candidate?: number): MetricChange | undefined {
@@ -357,7 +376,7 @@ export function compare(
   candidate: SavedResult,
   config: LabsConfig
 ): CompareResult {
-  const opts: ClassifyOptions = {
+  const opts: Required<ClassifyOptions> = {
     alpha: config.alpha,
     minDelta: config.minDelta,
   };
@@ -434,17 +453,50 @@ export function compare(
           continue;
         }
 
+        if (base.frames || run.frames) {
+          if (!base.frames || !run.frames) {
+            benches.push({
+              kind: 'skipped',
+              key: key_,
+              reason: 'Cannot compare a frame replay with a microbenchmark',
+            });
+            continue;
+          }
+          const mismatch = replayMismatch(base.frames, run.frames);
+          if (mismatch) {
+            benches.push({
+              kind: 'skipped',
+              key: key_,
+              reason: 'Frame replay differs ✦ ' + mismatch,
+            });
+            continue;
+          }
+        }
+
         // Output changes take precedence over speed verdicts.
-        if (
-          base.snapshot !== undefined &&
-          run.snapshot !== undefined &&
-          snapshotsDiffer(base.snapshot, run.snapshot, config.snapshotTolerance)
-        ) {
+        if (outputChanged(base, run, config.snapshotTolerance)) {
           benches.push({
             kind: 'changed',
             key: key_,
             baselineP50: typicalTime(base),
             candidateP50: typicalTime(run),
+          });
+          continue;
+        }
+
+        if (
+          [base, run].some(
+            (side) =>
+              side.frames &&
+              side.frames.traces.length > 1 &&
+              side.snapshot !== undefined &&
+              !side.snapshotVariants
+          )
+        ) {
+          benches.push({
+            kind: 'skipped',
+            key: key_,
+            reason: 'Only the first replay output was saved. Record the scene again.',
           });
           continue;
         }
@@ -475,16 +527,6 @@ export function compare(
           continue;
         }
 
-        const baselineRunMedians = base.runMedians ?? [];
-        const candidateRunMedians = run.runMedians ?? [];
-        const time = classify(baselineRunMedians, candidateRunMedians, opts);
-        if (time.verdict === 'skipped') {
-          benches.push({ kind: 'skipped', key: key_, reason: time.reason });
-          continue;
-        }
-
-        const baselineMedian = median(baselineRunMedians);
-        const candidateMedian = median(candidateRunMedians);
         const warnings: string[] = [];
         const shared = base.warnings.filter((message) => run.warnings.includes(message));
         if (shared.length) warnings.push(`both runs ✦ ${shared.join(' ✦ ')}`);
@@ -495,6 +537,30 @@ export function compare(
           const unique = entry.warnings.filter((message) => !shared.includes(message));
           if (unique.length) warnings.push(`${side} ✦ ${unique.join(' ✦ ')}`);
         }
+        if (base.frames && run.frames) {
+          benches.push(
+            compareFrames(
+              key_,
+              base.frames,
+              run.frames,
+              opts,
+              warnings,
+              arePaired(baseline, candidate)
+            )
+          );
+          continue;
+        }
+
+        const baselineRunMedians = base.runMedians ?? [];
+        const candidateRunMedians = run.runMedians ?? [];
+        const time = classify(baselineRunMedians, candidateRunMedians, opts);
+        if (time.verdict === 'skipped') {
+          benches.push({ kind: 'skipped', key: key_, reason: time.reason });
+          continue;
+        }
+
+        const baselineMedian = median(baselineRunMedians);
+        const candidateMedian = median(candidateRunMedians);
         const calibration = calibrationSensitive(base, run, time.verdict, opts);
         if (calibration) warnings.push(calibration);
 
@@ -587,8 +653,12 @@ export function printCompareReport(result: CompareResult, config: LabsConfig): v
     `\n${BOLD}${CYAN}━━ compare${RESET} ${DIM}${side(result.baselineName, result.baselineGit)} -> ${side(result.candidateName, result.candidateGit)}${RESET}`
   );
   console.log(`${DIM}${result.hardware.cpu ?? 'unknown CPU'}${RESET}`);
+  const methods = [
+    ...(result.benches.some((b) => b.kind === 'frames') ? ['Permutation test on replays'] : []),
+    ...(result.benches.some((b) => b.kind === 'eligible') ? ['Mann-Whitney U on block medians'] : []),
+  ];
   console.log(
-    `${DIM}Mann-Whitney U on block medians  α=${config.alpha}  minΔ=${(config.minDelta * 100).toFixed(0)}%${RESET}\n`
+    `${DIM}${methods.join(' ✦ ')}   α=${config.alpha}  minΔ=${(config.minDelta * 100).toFixed(0)}%${RESET}\n`
   );
 
   if (result.environmentWarnings.length > 0) {
@@ -607,6 +677,12 @@ export function printCompareReport(result: CompareResult, config: LabsConfig): v
     return;
   }
 
+  const frames = result.benches.filter((b) => b.kind === 'frames');
+  for (const bench of frames) {
+    console.log(bench.key.name);
+    for (const warning of bench.warnings) console.log('⚠ ' + warning);
+    for (const row of frameComparisonReport(bench, 72)) console.log('  ' + row);
+  }
   const eligible = result.benches.filter((b): b is EligibleBench => b.kind === 'eligible');
   const changed = result.benches.filter((b): b is ChangedBench => b.kind === 'changed');
   const failed = result.benches.filter((b): b is FailedBench => b.kind === 'failed');
@@ -623,6 +699,7 @@ export function printCompareReport(result: CompareResult, config: LabsConfig): v
 
   if (
     rows.length === 0 &&
+    frames.length === 0 &&
     failed.length === 0 &&
     skipped.length === 0 &&
     candidateOnly.length === 0
@@ -860,10 +937,11 @@ export function printCompareReport(result: CompareResult, config: LabsConfig): v
 
   // ── Summary ──────────────────────────────────────────────────────────────
 
-  const faster = eligible.filter((b) => b.verdict === 'faster').length;
-  const slower = eligible.filter((b) => b.verdict === 'slower').length;
-  const inconclusive = eligible.filter((b) => b.verdict === 'inconclusive').length;
-  const neutral = eligible.length - faster - slower - inconclusive;
+  const timed = [...eligible, ...frames];
+  const faster = timed.filter((b) => b.verdict === 'faster').length;
+  const slower = timed.filter((b) => b.verdict === 'slower').length;
+  const inconclusive = timed.filter((b) => b.verdict === 'inconclusive').length;
+  const neutral = timed.length - faster - slower - inconclusive;
 
   const parts: string[] = [];
   if (changed.length > 0) parts.push(`${RED}${changed.length} changed${RESET}`);
@@ -875,6 +953,6 @@ export function printCompareReport(result: CompareResult, config: LabsConfig): v
   if (skipped.length > 0) parts.push(`${YELLOW}${skipped.length} skipped${RESET}`);
 
   console.log(`\n${BOLD}summary${RESET}  ${parts.join('  ')}`);
-  console.log(`${DIM}compared: ${eligible.length}  matched: ${result.benches.length}${RESET}`);
+  console.log(`${DIM}compared: ${timed.length}  matched: ${result.benches.length}${RESET}`);
   console.log('');
 }

@@ -12,17 +12,20 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { runBrowser } from '../browser-runner.ts';
-import type { BlockJob, BlockResult } from '../browser.ts';
+import type { BlockResult } from '../browser.ts';
+import { fullBlockCount } from '../config.ts';
 import { getBenchRegistry } from '../index.ts';
-import { median, relativeSpread } from '../stats.ts';
+import { median, relativeSpread, sampleStats } from '../stats.ts';
 import { measure, run } from './index.ts';
 import { _print } from './lib/runtime.ts';
-import { runTrialAt } from './main.ts';
+import { replayMismatch } from './frames.ts';
+import { blockJobs, runTrialAt, type B } from './main.ts';
 import type { ProgressEvent } from '../cli/progress.ts';
-import type { BlockPlan, GcStats, Stats, Trial } from './types.ts';
+import type { BlockJob, BlockPlan, GcStats, Run, Stats, Trial } from './types.ts';
 import { markNodeDeopts, readNodeDeopts } from './node-deopts.ts';
 import { readNodeInspection } from './node-inspect.ts';
 import { mergeGc } from './lib/gc.ts';
+import { snapshotsDiffer } from './lib/snapshot.ts';
 import { colors } from './env.ts';
 import { renderReport } from './render.ts';
 import { RuntimeLaunchError } from '../runtime-error.ts';
@@ -53,12 +56,10 @@ if (!file) {
   process.exit(1);
 }
 
-/** Fresh processes per bench. Verdicts need replication, so never fewer than two. */
+/** Quick runs and inspections only need one process. */
 function blockCount(): number {
-  // An inspection reads one fresh process and has no spread to estimate.
-  if (process.env.LABS_INSPECT) return 1;
-  const n = Number(process.env.LABS_BLOCKS);
-  return Number.isFinite(n) && n >= 2 ? Math.floor(n) : 2;
+  if (process.env.LABS_INSPECT || process.env.LABS_QUICK) return 1;
+  return fullBlockCount(Number(process.env.LABS_BLOCKS));
 }
 
 async function calibrateFreq(): Promise<number> {
@@ -85,13 +86,15 @@ function emit(event: ProgressEvent): void {
  * the parent can alternate workers block for block. Without a channel the
  * worker runs unpaced.
  */
-function takeTurn(phase = 'turn'): Promise<void> {
-  if (!process.send) return Promise.resolve();
+function takeTurn(
+  phase: string | { type: 'block'; block: number; key: string } = 'turn'
+): Promise<string | undefined> {
+  if (!process.send) return Promise.resolve(undefined);
   return new Promise((resolve) => {
     const onMessage = (message: unknown) => {
-      if (message !== 'go') return;
+      if (message !== 'go' && !(typeof message === 'object' && message && 'pair' in message)) return;
       process.off('message', onMessage);
-      resolve();
+      resolve(message === 'go' ? undefined : (message as { pair: string }).pair);
     };
     process.on('message', onMessage);
     process.send!(phase);
@@ -258,18 +261,6 @@ async function runTrialChild(
   }
 }
 
-/** Per run plans from a pilot trial, or null when any run failed to produce one. */
-function extractPlans(trial: Trial): BlockPlan[] | null {
-  const plans: BlockPlan[] = [];
-  for (const run of trial.runs) {
-    if (!run.stats?.plan) return null;
-    plans.push(run.stats.plan);
-  }
-  return plans;
-}
-
-const percentile = (sorted: number[], p: number) => sorted[(p * (sorted.length - 1)) | 0];
-
 /** Range across blocks and the median of the block medians. */
 function mergeRange(list: Array<{ min: number; max: number; p50: number }>): {
   min: number;
@@ -296,7 +287,7 @@ function mergeStats(list: Stats[], calibrationRates: number[]): Stats {
   for (let i = 0, offset = 0; i < list.length; offset += list[i++].samples.length) {
     pooled.set(list[i].samples, offset);
   }
-  const samples = Array.from(pooled.sort());
+  const profile = list[0].frames;
   const heaps = list.map((s) => s.heap).filter(Boolean) as NonNullable<Stats['heap']>[];
   const gcs = list.map((s) => s.gc).filter((gc) => gc && 'total' in gc) as GcStats[];
   const medians = list.map((s) => s.p50);
@@ -310,20 +301,12 @@ function mergeStats(list: Stats[], calibrationRates: number[]): Stats {
 
   return {
     ...list[0],
-    samples,
-    min: samples[0],
-    max: samples[samples.length - 1],
-    p25: percentile(samples, 0.25),
-    p50: percentile(samples, 0.5),
-    p75: percentile(samples, 0.75),
-    p99: percentile(samples, 0.99),
-    p999: percentile(samples, 0.999),
-    avg: samples.reduce((a, v) => a + v, 0) / samples.length,
+    ...sampleStats(pooled, profile ? 'nearest' : 'lower'),
     ticks: list.reduce((a, s) => a + s.ticks, 0),
     timingShift,
     ...(clockFloor > 0 ? { clockFloor } : {}),
     ...(heaps.length === list.length ? { heap: mergeRange(heaps) } : {}),
-    ...(gcs.length === list.length ? { gc: mergeGc(gcs) } : {}),
+    gc: gcs.length === list.length ? mergeGc(gcs) : undefined,
     ...(vrams.length === list.length
       ? {
           vram: {
@@ -362,51 +345,82 @@ function mergeStats(list: Stats[], calibrationRates: number[]): Stats {
       : {}),
     // `freqs` is retained in the saved schema for compatibility. The values
     // are software calibration rates, not literal hardware frequencies.
-    blocks: { medians, freqs: calibrationRates, spreads: list.map((s) => relativeSpread(s.samples)) },
+    ...(profile
+      ? { frames: { ...profile, traces: list.flatMap((s) => s.frames!.traces) } }
+      : {
+          blocks: {
+            medians,
+            freqs: calibrationRates,
+            spreads: list.map((s) => relativeSpread(s.samples)),
+          },
+        }),
   };
 }
 
-function mergeBlocks(parts: Array<{ trial: Trial; calibrationRate: number }>): Trial {
-  const pilot = parts[0].trial;
+interface CaseBlock {
+  run: Run;
+  calibrationRate: number;
+}
+
+function mergeCase(parts: CaseBlock[]): Run {
+  const { run } = parts[0];
+  if (run.error !== undefined || !run.stats) return run;
+  if (run.stats.frames) {
+    const profile = run.stats.frames;
+    for (const part of parts) {
+      const block = part.run;
+      const frames = block?.stats?.frames;
+      const mismatch = frames ? replayMismatch(profile, frames) : 'missing trace';
+      if (mismatch) {
+        return {
+          ...run,
+          stats: undefined,
+          error: block?.error ?? new Error('Frame replay changed between blocks ✦ ' + mismatch),
+        };
+      }
+    }
+  }
+  // A block whose run produced no stats is dropped rather than voiding
+  // the whole bench; the surviving blocks still replicate independently.
+  const survivors = parts.filter((p) => p.run.stats);
+  if (survivors.length < parts.length) {
+    console.error(
+      `labs: bench "${run.name || 'anonymous'}" lost ` +
+        `${parts.length - survivors.length} of ${parts.length} blocks ` +
+        `(no stats produced); merging the ${survivors.length} that completed`
+    );
+  }
+  if (survivors.length < 2) return run;
+  const stats = survivors.map((p) => p.run.stats!);
+  const snapshots = stats.map((s) => s.snapshot).filter((s) => s !== undefined);
+  const [first, ...rest] = snapshots;
+  const tolerance = Number(process.env.LABS_SNAPSHOT_TOLERANCE ?? 1e-9);
+  // A candidate's first replay may already differ from the eventual baseline.
+  const snapshotVariants =
+    run.stats.frames && snapshots.length === stats.length
+      ? rest.filter((snapshot) => snapshotsDiffer(first, snapshot, 0))
+      : undefined;
+  const varyingOutput =
+    snapshots.length > 0 &&
+    (snapshots.length !== stats.length ||
+      (snapshotVariants ?? rest).some((snapshot) => snapshotsDiffer(first, snapshot, tolerance)));
+  if (varyingOutput) {
+    console.error(
+      `labs: bench "${run.name || 'anonymous'}" produced different snapshots across blocks`
+    );
+  }
   return {
-    ...pilot,
-    runs: pilot.runs.map((run, j) => {
-      if (run.error !== undefined || !run.stats) return run;
-      // A block whose run produced no stats is dropped rather than voiding
-      // the whole bench; the surviving blocks still replicate independently.
-      const survivors = parts.filter((p) => p.trial.runs[j]?.stats);
-      if (survivors.length < parts.length) {
-        console.error(
-          `labs: bench "${run.name || pilot.alias}" lost ` +
-            `${parts.length - survivors.length} of ${parts.length} blocks ` +
-            `(no stats produced); merging the ${survivors.length} that completed`
-        );
-      }
-      if (survivors.length < 2) return run;
-      // Different block snapshots indicate nondeterministic output.
-      const snapshots = new Set(
-        survivors.map((p) => JSON.stringify(p.trial.runs[j]!.stats!.snapshot))
-      );
-      if (snapshots.size > 1) {
-        console.error(
-          `labs: bench "${run.name || pilot.alias}" produced different snapshots across ` +
-            `blocks; make its output deterministic or compare will report it as changed`
-        );
-      }
-      const stats = survivors.map((p) => p.trial.runs[j]!.stats!) as Stats[];
-      return {
-        ...run,
-        stats: {
-          ...mergeStats(
-            stats,
-            survivors.map((p) => p.calibrationRate)
-          ),
-          unsettled: stats.some((s) => s.unsettled),
-          varyingOutput: snapshots.size > 1,
-          ...mergeWarmup(stats),
-        },
-      };
-    }),
+    ...run,
+    stats: {
+      ...mergeStats(
+        stats,
+        survivors.map((p) => p.calibrationRate)
+      ),
+      unsettled: stats.some((s) => s.unsettled),
+      varyingOutput,
+      snapshotVariants,
+      ...mergeWarmup(stats),
+    },
   };
 }
 
@@ -444,52 +458,77 @@ function makeBlockExecutor(
   ) => Promise<BlockResult>
 ) {
   return async (jobs: BlockJob[]): Promise<Map<number, Trial>> => {
-    const collected = new Map<number, Array<{ trial: Trial; calibrationRate: number }>>();
-    const plans = new Map<number, BlockPlan[]>();
     emit({
       type: 'start',
       blocks,
-      benches: jobs,
+      benches: jobs.map(({ names, ...job }) => ({ ...job, cases: names.length })),
     });
 
+    // Pair the same expanded case names that comparison indexes, regardless of registration order.
+    const seen = new Set<string>();
+    const groups = jobs.map((job) => ({
+      job,
+      trial: undefined as Trial | undefined,
+      plans: [] as BlockPlan[],
+      cases: job.names.map((name, only) => {
+        const key = job.frames ? JSON.stringify([job.group, name || 'anonymous']) : '';
+        if (key && seen.has(key)) throw new Error('Duplicate frame case ' + key);
+        if (key) seen.add(key);
+        return { only, key, parts: [] as CaseBlock[] };
+      }),
+    }));
+    const order = groups.flatMap((group) => group.cases.map((entry) => ({ group, entry })));
+    const interleaved = process.env.LABS_INTERLEAVED;
+    if (interleaved)
+      order.sort(({ entry: a }, { entry: b }) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+
     for (let block = 0; block < blocks; block++) {
-      for (const { index, cases, gc } of jobs) {
-        // A pilot without a full set of plans (errored runs) is not replayable
-        if (block > 0 && !plans.has(index)) continue;
-        await takeTurn();
-        emit({ type: 'bench', index, block });
+      const durations = new Map<number, number>();
+      for (const { group, entry } of order) {
+        const {
+          job: { index, gc, frames },
+          plans,
+          cases,
+        } = group;
+        const { key, only, parts } = entry;
+        if (block && (!plans[only] || (!frames && cases.some((c) => !plans[c.only])))) continue;
+        const pair = await takeTurn(interleaved ? { type: 'block', block, key } : 'turn');
+        if (!durations.has(index)) emit({ type: 'bench', index, block });
         const started = performance.now();
-        const plan = block === 0 ? undefined : plans.get(index);
-        const parts = [];
-        for (let only = 0; only < cases; only++) parts.push(await runTrial(index, only, plan, gc));
-        const out = {
-          ...parts[0],
-          trial: { ...parts[0].trial, runs: parts.map((part, only) => part.trial.runs[only]) },
-        };
-        const runs = out.trial.runs;
-        const failed = runs.find((run) => run.error !== undefined);
+        const part = await runTrial(index, only, block ? plans : undefined, gc);
+        const run = part.trial.runs[only];
+        if (frames && run.name !== group.job.names[only])
+          throw new Error('Frame case changed during replay');
+        const trace = run.stats?.frames?.traces[0];
+        if (trace) {
+          trace.cpuRate = part.calibrationRate;
+          if (pair) trace.pair = pair;
+        }
+        group.trial ??= part.trial;
+        parts.push({ run, calibrationRate: part.calibrationRate });
+        if (block === 0 && run.stats?.plan) plans[only] = run.stats.plan;
+        const duration = (durations.get(index) ?? 0) + performance.now() - started;
+        durations.set(index, duration);
+        if (cases.some((c) => c.parts.length <= block && (!block || plans[c.only]))) continue;
+        const runs = cases.map((c) => c.parts[block]?.run);
+        const failed = runs.find((r) => r?.error !== undefined);
         emit({
           type: 'block',
           index,
           block,
-          duration: performance.now() - started,
-          ...(runs.length === 1 && runs[0].stats ? { median: runs[0].stats.p50 } : {}),
+          duration,
+          ...(runs.length === 1 && run.stats ? { median: run.stats.p50 } : {}),
           ...(failed
             ? { error: String((failed.error as { message?: unknown })?.message ?? failed.error) }
             : {}),
         });
-        let list = collected.get(index);
-        if (!list) collected.set(index, (list = []));
-        list.push(out);
-        if (block === 0) {
-          const p = extractPlans(out.trial);
-          if (p) plans.set(index, p);
-        }
       }
     }
-
     const results = new Map<number, Trial>();
-    for (const { index } of jobs) results.set(index, mergeBlocks(collected.get(index)!));
+    for (const { job, cases, trial } of groups) {
+      if (!trial) throw new Error('No cases for ' + job.name);
+      results.set(job.index, { ...trial, runs: cases.map((c) => mergeCase(c.parts)) });
+    }
     return results;
   };
 }
@@ -520,7 +559,9 @@ async function main(): Promise<void> {
           ? undefined
           : Number(process.env.LABS_SNAPSHOT_TOLERANCE),
       execute: (jobs, runTrial) => makeBlockExecutor(blockCount(), runTrial)(jobs),
-      beforeDiagnostics: () => takeTurn('diagnostics'),
+      beforeDiagnostics: async () => {
+        await takeTurn('diagnostics');
+      },
     });
     if (!progress) {
       renderReport(
@@ -555,17 +596,7 @@ async function main(): Promise<void> {
     );
     const measured = await run({
       tune: parseTuneEnv(),
-      execute: (jobs: Array<{ trial: any; index: number }>) =>
-        execute(
-          jobs.map(({ trial, index }) => ({
-            index,
-            name: trial._name || 'anonymous',
-            group: registry[index]?.groupName ?? '',
-            cases: [...trial._names()].length,
-            gc: trial._gc !== false,
-            gpu: trial._gpu,
-          }))
-        ),
+      execute: (jobs: Array<{ trial: B; index: number }>) => execute(blockJobs(jobs, registry)),
       print: progress ? () => {} : print,
     });
     const postFreq = await calibrateFreq();

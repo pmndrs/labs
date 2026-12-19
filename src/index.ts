@@ -1,6 +1,8 @@
-import { bench as _bench, group as _group, type B } from './bench/index.ts';
+import type { FrameBench } from './bench/frames.ts';
+import { B, FrameTrial, bench as _bench, group as _group, registerTrial } from './bench/index.ts';
 import type { GeneratorBench, GpuGeneratorBench } from './bench/types.ts';
 
+export type { Frame, FrameBench, FrameTrace, FrameProfile } from './bench/frames.ts';
 export { assert, AssertionError } from './assert.ts';
 export { defineConfig } from './config.ts';
 export type { LabsConfig, Runtime } from './config.ts';
@@ -64,10 +66,14 @@ export function bench(nameOrFn: string | ((...args: any[]) => any), fn?: any): B
     return _bench(nameOrFn);
   }
 
-  const { cleanName, tags } = parseTags(nameOrFn);
-  if (!matchesGrep(effectiveTags(tags), cleanName || 'anonymous')) return NOOP_B;
+  return namedTrial(nameOrFn, (name) => new B(name, fn));
+}
+
+function namedTrial<T extends B>(name: string, create: (name: string) => T): T {
+  const { cleanName, tags } = parseTags(name);
+  if (!matchesGrep(effectiveTags(tags), cleanName || 'anonymous')) return NOOP_B as T;
   benchRegistry.push({ groupName: groupNameStack.at(-1) ?? '', alias: cleanName || 'anonymous' });
-  return _bench(cleanName, fn);
+  return registerTrial(create(cleanName));
 }
 
 /**
@@ -76,7 +82,11 @@ export function bench(nameOrFn: string | ((...args: any[]) => any), fn?: any): B
  * labs times with timestamp queries, or `{ time }` for its own GPU time.
  */
 bench.gpu = (name: string, gen: GpuGeneratorBench): B =>
-  bench(name, gen as unknown as GeneratorBench).gpu();
+  namedTrial(name, (alias) => new B(alias, gen)).gpu();
+
+/** Run a deterministic scene once per frame. */
+bench.frames = <Input = unknown>(name: string, gen: FrameBench<Input>): FrameTrial<Input> =>
+  namedTrial(name, (alias) => new FrameTrial<Input>(alias, gen));
 
 export function group(f: () => any): void;
 export function group(name: string, f: () => any): void;

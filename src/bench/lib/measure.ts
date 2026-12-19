@@ -1,3 +1,5 @@
+import { planFrames, captureFrames } from '../frames.ts';
+import { sampleStats, summarizeSorted } from '../../stats.ts';
 import type {
   GeneratorBench,
   MeasureOptions,
@@ -16,10 +18,10 @@ import {
 } from './runtime.ts';
 import { toSnapshot } from './snapshot.ts';
 import { batchSize, defaults } from './constants.ts';
-import { calibrateClock } from './clock.ts';
+import { calibrateClock, clockWarning } from './clock.ts';
 import { createWarmup, isWarmupDone, recordWarmup, samplingShift } from './warmup.ts';
 import { memoryPass } from './memory.ts';
-import { computePass, freshShader, gpuDevice, meterAllocations, renderPass } from './gpu.ts';
+import { freshShader, gpuScope, gpuPass, meterAllocations } from './gpu.ts';
 import { GcObservation, GcScope } from './gc.ts';
 import { optimization, optimizationClock } from './optimization.ts';
 
@@ -30,12 +32,8 @@ function canBeThenable(value: unknown): boolean {
 
 /** Range and median of the per-sample values, sorted in place. */
 function summarize(values: Float64Array): { min: number; max: number; p50: number } {
-  values.sort();
-  return {
-    min: values[0],
-    max: values[values.length - 1],
-    p50: values[(0.5 * (values.length - 1)) | 0],
-  };
+  const { min, max, p50 } = summarizeSorted(values.sort());
+  return { min, max, p50 };
 }
 
 /**
@@ -52,23 +50,9 @@ function createSamples(maxSamples: number): Float64Array {
  * The saved samples are copied out as a plain array once, at the boundary.
  */
 function summarizeSamples(samples: Float64Array, count: number, tolerance: number) {
-  const sorted = samples.subarray(0, count);
-  const timingShift = samplingShift(sorted, tolerance);
-  sorted.sort();
-  let sum = 0;
-  for (let i = 0; i < count; i++) sum += sorted[i];
-  return {
-    timingShift,
-    samples: Array.from(sorted),
-    min: sorted[0],
-    max: sorted[count - 1],
-    p25: sorted[(0.25 * (count - 1)) | 0],
-    p50: sorted[(0.5 * (count - 1)) | 0],
-    p75: sorted[(0.75 * (count - 1)) | 0],
-    p99: sorted[(0.99 * (count - 1)) | 0],
-    p999: sorted[(0.999 * (count - 1)) | 0],
-    avg: sum / count,
-  };
+  const window = samples.subarray(0, count);
+  const timingShift = samplingShift(window, tolerance);
+  return { timingShift, ...sampleStats(window) };
 }
 
 /**
@@ -80,8 +64,38 @@ export function measure(gen: GeneratorBench, opts?: MeasureOptions): Promise<Sta
 export function measure(f: (...args: any[]) => any, opts?: MeasureOptions): Promise<Stats>;
 export async function measure(f: (...args: any[]) => any, opts: MeasureOptions = {}): Promise<Stats> {
   const k = kind(f);
+  if (opts.$frames && k !== 'yield')
+    throw new TypeError('Expected a generator for a frame benchmark');
   if (!k) throw new TypeError('expected generator or one-shot function');
   return k === 'yield' ? benchGenerator(f, opts) : benchFn(f, opts);
+}
+
+function samplingOptions(options: MeasureOptions) {
+  const opts: any = { ...options };
+  defaults(
+    opts,
+    (opts.now ?? runtimeNow) === runtimeNow && opts.batch_threshold === undefined
+      ? calibrateClock()
+      : undefined
+  );
+  return opts;
+}
+
+async function finishGenerator(
+  g: Generator | AsyncGenerator,
+  stats: Stats,
+  first?: unknown,
+  snapshot?: Snapshot
+) {
+  const end = await g.next(first);
+  if (!end.done) throw new TypeError('expected generator to yield once');
+  if (end.value !== undefined) {
+    if (snapshot !== undefined)
+      throw new TypeError('expected one snapshot source, not both a hook and a generator return');
+    snapshot = toSnapshot(end.value);
+  }
+  if (snapshot !== undefined) stats.snapshot = snapshot;
+  return stats;
 }
 
 /**
@@ -92,7 +106,9 @@ export async function measure(f: (...args: any[]) => any, opts: MeasureOptions =
  * the yielded object's `snapshot` hook or the generator's return value.
  */
 export async function benchGenerator(gen: (...args: any[]) => any, opts: any = {}): Promise<Stats> {
-  const device = opts.$gpu ? await gpuDevice() : undefined;
+  const replay = opts.$frames && (await planFrames(opts.$frames, opts));
+  const gpu = gpuScope(!!replay);
+  const device = opts.$gpu ? await gpu.get() : undefined;
   // Setup builds what the pass holds, the pass itself may grow it
   const meter = device ? meterAllocations(device) : undefined;
   const ctx: Record<string, unknown> = {
@@ -104,11 +120,18 @@ export async function benchGenerator(gen: (...args: any[]) => any, opts: any = {
   // Any bench may use the GPU from the CPU clock, so the device is a promise
   // here, created only when asked for. A GPU bench has it ready.
   if (device) ctx.device = device;
-  else Object.defineProperty(ctx, 'gpu', { get: gpuDevice, enumerable: true });
+  else Object.defineProperty(ctx, 'gpu', { get: gpu.get, enumerable: true });
 
+  if (replay) Object.assign(ctx, replay.state);
+  let g;
   try {
-    const g = gen(ctx);
+    g = gen(ctx);
     const n = await g.next();
+    if (replay) {
+      if (n.done) throw new TypeError('Expected a frame step');
+      const stats = await captureFrames(replay, n.value, samplingOptions(opts), gpu);
+      return await finishGenerator(g, stats);
+    }
 
     // A GPU bench yields a pass to fill, or its own GPU time
     let gpuTimed = false;
@@ -116,10 +139,8 @@ export async function benchGenerator(gen: (...args: any[]) => any, opts: any = {
     const resident = meter?.bytes() ?? 0;
     let harness = 0;
     if (device && n.value && 'object' === typeof n.value) {
-      if (n.value.compute) n.value = { ...n.value, time: computePass(device, n.value.compute) };
-      else if (n.value.render) {
-        n.value = { ...n.value, time: renderPass(device, n.value.render, n.value.draw) };
-      } else if (n.value.time) {
+      if (n.value.compute || n.value.render) n.value = { ...n.value, time: gpuPass(device, n.value) };
+      else if (n.value.time) {
         const time = n.value.time;
         const counted = Object.assign(() => (counted.calls++, time()), { calls: 0 });
         n.value = { ...n.value, time: counted };
@@ -197,24 +218,17 @@ export async function benchGenerator(gen: (...args: any[]) => any, opts: any = {
         }
       : undefined;
     if (gpuTimed) await n.value.time.finish?.();
-    const end = await g.next(first);
-    if (!end.done) throw new TypeError('expected generator to yield once');
-
-    if (end.value !== undefined) {
-      if (snapshot !== undefined)
-        throw new TypeError('expected one snapshot source, not both a hook and a generator return');
-      snapshot = toSnapshot(end.value);
-    }
-
-    return {
-      ...stats,
-      kind: gpuTimed ? ('gpu' as const) : ('yield' as const),
-      ...(vram !== undefined ? { vram } : {}),
-      ...(snapshot !== undefined ? { snapshot } : {}),
-    };
+    stats.kind = gpuTimed ? 'gpu' : 'yield';
+    if (vram) stats.vram = vram;
+    return await finishGenerator(g, stats, first, snapshot);
   } finally {
     // A throw anywhere above must not leave the device patched for the next case
     meter?.stop();
+    try {
+      await g?.return(undefined);
+    } finally {
+      await gpu.finish();
+    }
   }
 }
 
@@ -228,13 +242,7 @@ export async function benchGenerator(gen: (...args: any[]) => any, opts: any = {
  * returned stats.
  */
 export async function benchFn(fn: (...args: any[]) => any, options: any = {}): Promise<Stats> {
-  const opts = { ...options };
-  defaults(
-    opts,
-    (opts.now ?? runtimeNow) === runtimeNow && opts.batch_threshold === undefined
-      ? calibrateClock()
-      : undefined
-  );
+  const opts = samplingOptions(options);
   if (opts.before && 'function' !== typeof opts.before)
     throw new TypeError('expected before to be a function');
   if (opts.after && 'function' !== typeof opts.after)
@@ -795,9 +803,7 @@ export async function benchFn(fn: (...args: any[]) => any, options: any = {}): P
       const measured = {
         kind: 'fn' as const,
         debug: loop.toString(),
-        ...(clockFloor !== undefined && recorded.p50 * (batchSamples || 1) < clockFloor
-          ? { clockFloor }
-          : {}),
+        ...clockWarning(recorded.p50 * (batchSamples || 1), clockFloor),
         ...(settled
           ? {
               warmup: {

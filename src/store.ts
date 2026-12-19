@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { cpuCalibration } from './calibration.ts';
 import type { BlockPlan, GcMode, Inspection, Snapshot, Stats } from './bench/types.ts';
 
 export interface GitInfo {
@@ -20,6 +21,7 @@ export interface HardwareInfo {
 
 export interface SavedStats {
   kind: Stats['kind'];
+  frames?: Stats['frames'];
   samples: number[];
   counters?: any;
   min: number;
@@ -34,6 +36,7 @@ export interface SavedStats {
   plan?: BlockPlan;
   /** Output compared with the baseline. */
   snapshot?: Snapshot;
+  snapshotVariants?: Stats['snapshotVariants'];
   unsettled?: boolean;
   timingShift?: boolean;
   varyingOutput?: boolean;
@@ -166,26 +169,6 @@ function freqReadings(freqs: FreqSample[]): number[] {
   return freqs.flatMap((s) => [s.runFreq, s.postFreq]);
 }
 
-/**
- * Largest relative difference between a run's readings and those its
- * interleaved partner took in the same minutes. Slow drift moves both sides
- * together and cancels here, so only drift the pairing failed to absorb remains.
- */
-export function pairedFreqDrift(freqs: FreqSample[], paired: FreqSample[]): number {
-  let drift = 0;
-  for (const sample of freqs) {
-    const partner = paired.find((p) => p.file === sample.file);
-    if (!partner) continue;
-    for (const [a, b] of [
-      [sample.runFreq, partner.runFreq],
-      [sample.postFreq, partner.postFreq],
-    ]) {
-      drift = Math.max(drift, Math.abs(a - b) / ((a + b) / 2));
-    }
-  }
-  return drift;
-}
-
 /** Whether two saved results are the two sides of one interleaved run. */
 export function arePaired(a: SavedResult, b: SavedResult): boolean {
   const same = (x?: FreqSample[], y?: FreqSample[]) =>
@@ -201,15 +184,13 @@ export function arePaired(a: SavedResult, b: SavedResult): boolean {
   );
 }
 
-/**
- * Returns true if the CPU clock was stable during the run (drift ≤ threshold).
- * Interleaved runs are judged by the drift between paired blocks instead.
- */
-export function isEnvironmentStable(result: SavedResult, threshold = 0.05): boolean {
-  const env = result.environment;
-  if (!env || env.freqs.length === 0) return true;
-  if (env.paired) return pairedFreqDrift(env.freqs, env.paired) <= threshold;
-  return resultFreqDrift(result) <= threshold;
+export function isEnvironmentStable(result: SavedResult, threshold?: number): boolean {
+  return cpuCalibration(
+    result.environment?.freqs ?? [],
+    result.environment?.paired,
+    result.files,
+    threshold
+  ).stable;
 }
 
 /** Median CPU frequency across all freq samples, falling back to the hardware snapshot. */
@@ -224,12 +205,7 @@ export function resultMedianFreq(result: SavedResult): number {
 
 /** Relative clock drift (0–1) within a single run. 0 when no freq data. */
 export function resultFreqDrift(result: SavedResult): number {
-  const freqs = result.environment?.freqs ?? [];
-  if (freqs.length === 0) return 0;
-  const all = freqReadings(freqs);
-  const min = Math.min(...all);
-  const max = Math.max(...all);
-  return (max - min) / ((max + min) / 2);
+  return cpuCalibration(result.environment?.freqs ?? [], undefined, result.files).cpuSpeedVaried;
 }
 
 export function getLabsDir(configDir: string, resultsDir: string): string {
@@ -382,6 +358,7 @@ function normalizeTrial(
 export function trimStats(stats: Stats): SavedStats {
   return {
     kind: stats.kind,
+    ...(stats.frames ? { frames: stats.frames } : {}),
     samples: stats.samples,
     ...(stats.counters ? { counters: stats.counters } : {}),
     min: stats.min,
@@ -392,6 +369,7 @@ export function trimStats(stats: Stats): SavedStats {
     p99: stats.p99,
     ...(stats.plan ? { plan: stats.plan } : {}),
     ...(stats.snapshot !== undefined ? { snapshot: stats.snapshot } : {}),
+    ...(stats.snapshotVariants ? { snapshotVariants: stats.snapshotVariants } : {}),
     ...(stats.unsettled ? { unsettled: true } : {}),
     ...(stats.timingShift !== undefined ? { timingShift: stats.timingShift } : {}),
     ...(stats.varyingOutput ? { varyingOutput: true } : {}),
@@ -446,8 +424,8 @@ export function clearResults(labsDir: string): void {
 }
 
 export function setBaseline(labsDir: string, name: string): void {
-  const file = join(getResultsDir(labsDir), `${name}.json`);
-  if (!existsSync(file)) throw new Error(`No saved result named "${name}"`);
+  if (loadResult(labsDir, name).blocks === 1)
+    throw new Error('A single block cannot be a baseline. Record a full run.');
   mkdirSync(labsDir, { recursive: true });
   writeFileSync(join(labsDir, 'baseline'), name);
 }

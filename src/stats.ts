@@ -1,8 +1,36 @@
-/**
- * Non-parametric benchmark sample comparison.
- * Mann-Whitney U test that is robust to GC-induced outliers and
- * non-normal distributions. No external dependencies.
- */
+function sum(samples: ArrayLike<number>) {
+  let total = 0;
+  for (let i = 0; i < samples.length; i++) total += samples[i];
+  return total;
+}
+
+export function mean(samples: ArrayLike<number>) {
+  return sum(samples) / samples.length;
+}
+
+/** Microbenchmarks use lower order statistics. Frame tails use the nearest rank. */
+export function summarizeSorted(sorted: ArrayLike<number>, rank: 'lower' | 'nearest' = 'lower') {
+  const n = sorted.length;
+  const at = (p: number) =>
+    sorted[rank === 'nearest' ? Math.ceil(p * n) - 1 : Math.floor(p * (n - 1))];
+  return {
+    min: sorted[0],
+    max: sorted[n - 1],
+    avg: mean(sorted),
+    p25: at(0.25),
+    p50: at(0.5),
+    p75: at(0.75),
+    p95: at(0.95),
+    p99: at(0.99),
+    p999: at(0.999),
+  };
+}
+
+/** Store one sorted copy in the shared result format. */
+export function sampleStats(samples: Float64Array, rank: 'lower' | 'nearest' = 'lower') {
+  const { p95: _, ...summary } = summarizeSorted(samples.sort(), rank);
+  return { ...summary, samples: Array.from(samples) };
+}
 
 /** Median of values already sorted ascending. */
 function sortedMedian(s: Float64Array): number {
@@ -283,9 +311,9 @@ export function minMannWhitneyP(n1: number, n2: number): number {
 export type Verdict = 'faster' | 'slower' | 'neutral' | 'inconclusive';
 
 export interface ClassifyOptions {
-  /** Mann-Whitney U two-tailed significance level. @default 0.05 */
+  /** Two-sided significance level. @default 0.05 */
   alpha?: number;
-  /** Minimum |Hodges-Lehmann delta| to flag a verdict (practical significance). @default 0.05 */
+  /** Minimum practical change. @default 0.05 */
   minDelta?: number;
 }
 
@@ -297,6 +325,19 @@ export interface TimeEstimate {
   ciLow: number;
   ciHigh: number;
   comparisonResolution: number;
+}
+
+/** Apply the practical and statistical thresholds in the units of the estimate. */
+export function changeVerdict(
+  change: number,
+  p: number,
+  { alpha, minDelta }: Required<ClassifyOptions>,
+  resolution?: number
+): Verdict {
+  const material = change !== 0 && Math.abs(change) >= minDelta;
+  if (material && p <= alpha) return change > 0 ? 'slower' : 'faster';
+  const uncertain = resolution === undefined ? material : resolution > minDelta;
+  return uncertain ? 'inconclusive' : 'neutral';
 }
 
 /** Use every block for the rank test, relative change and confidence interval. */
@@ -340,9 +381,60 @@ export function classify(
   // Cliff's delta counts wins minus losses over the same pairs. Ties add half a win to U.
   const d = (2 * U - n * m) / (n * m);
   const resolution = Math.max(comparisonResolution(baseline), comparisonResolution(candidate));
-  let verdict: Verdict = resolution > minDelta ? 'inconclusive' : 'neutral';
-  if (p <= alpha && hl !== 0 && Math.abs(hl) >= minDelta) {
-    verdict = hl > 0 ? 'slower' : 'faster';
-  }
+  const verdict = changeVerdict(hl, p, { alpha, minDelta }, resolution);
   return { verdict, p, d, hl, ciLow, ciHigh, comparisonResolution: resolution };
+}
+
+/** A randomized pair can swap labels. Independent runs exchange labels across the entire pool. */
+export function permutationTest(a: number[], b: number[], paired: boolean) {
+  if (paired && a.length !== b.length) throw new Error('Expected one value per side in each pair');
+  const values = paired ? a.map((v, i) => b[i] - v) : [...a, ...b];
+  const total = sum(values);
+  const distance = (selected: number) =>
+    Math.abs((total - selected) / b.length - selected / a.length);
+  const observed = distance(paired ? 0 : sum(a));
+  const extreme = (selected: number) => distance(selected) >= observed - 1e-12;
+  let hits = 0;
+  let count = 0;
+  // Equal-sized groups and matched pairs have a mirror assignment in the opposite tail.
+  let assignments = paired ? 2 ** a.length : 1;
+  if (!paired) {
+    for (let i = 1; i <= Math.min(a.length, b.length); i++)
+      assignments *= (values.length - i + 1) / i;
+  }
+  const minimum = (a.length === b.length ? 2 : 1) / Math.round(assignments);
+  if (assignments <= 65536) {
+    function visit(i: number, left: number, selected: number) {
+      if (left === 0 || i === values.length) {
+        count++;
+        if (extreme(selected)) hits++;
+        return;
+      }
+      if (paired || values.length - i > left) visit(i + 1, left, selected);
+      visit(i + 1, left - 1, selected + values[i]);
+    }
+    visit(0, a.length, 0);
+    return { p: hits / count, minimum, exact: true };
+  }
+
+  // Repeat the same Monte Carlo permutations when a saved comparison is reopened.
+  let state = 1;
+  function random() {
+    state ^= state << 13;
+    state ^= state >>> 17;
+    state ^= state << 5;
+    return (state >>> 0) / 2 ** 32;
+  }
+  for (let i = 0; i < 65535; i++) {
+    let selected = 0;
+    let left = a.length;
+    for (let j = 0; j < values.length; j++) {
+      if (random() < (paired ? 0.5 : left / (values.length - j))) {
+        selected += values[j];
+        left--;
+      }
+    }
+    if (extreme(selected)) hits++;
+  }
+  return { p: (hits + 1) / 65536, minimum, exact: false };
 }

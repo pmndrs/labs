@@ -1,7 +1,16 @@
+import {
+  frameChange,
+  frameRate,
+  frameSparklines,
+  frameTime,
+  longFrames,
+} from '../bench/format/frames.ts';
 import { gcLabel } from '../bench/format/gc.ts';
 import type { GcStats } from '../bench/types.ts';
 import type { BenchResult, CompareResult, EligibleBench } from '../compare.ts';
 import type { LabsConfig } from '../config.ts';
+import type { FrameComparison } from '../frame-compare.ts';
+import { summarizeFrames } from '../frame-summary.ts';
 import { renderDistributions } from '../histogram.ts';
 import {
   BOLD,
@@ -25,7 +34,7 @@ import { TerminalCanvas, terminalText, textWidth, wrapWarnings, wrapText } from 
 import { runtimeLabel } from './utils.ts';
 
 function style(bench: BenchResult) {
-  if (bench.kind === 'eligible') {
+  if (bench.kind === 'eligible' || bench.kind === 'frames') {
     const color = { faster: GREEN, slower: RED, inconclusive: YELLOW, neutral: GRAY };
     return { label: bench.verdict, color: color[bench.verdict] };
   }
@@ -147,7 +156,6 @@ function measurements(canvas: TerminalCanvas, bench: EligibleBench, y: number): 
   const peak = (stats: GcStats) =>
     stats.count ? cost(stats.max) : stats.boundaryUncertain ? '—' : '0 ns';
   const columns = [
-    ['sample times'],
     ...(width < 71 ? [['p50', formatNs(bench.baselineP50), formatNs(bench.candidateP50)]] : []),
     ['p99', formatNs(bench.baselineP99), formatNs(bench.candidateP99)],
     [
@@ -170,13 +178,30 @@ function measurements(canvas: TerminalCanvas, bench: EligibleBench, y: number): 
     heap ? bytes(heap.candidate) : '—',
   ]);
 
+  return measurementRows(canvas, y, 'sample times', columns, (width) => {
+    const lines = renderDistributions(bench.baselineSamples, bench.candidateSamples, width);
+    return [terminalText(lines.baseline), terminalText(lines.candidate)];
+  });
+}
+
+function measurementRows(
+  canvas: TerminalCanvas,
+  y: number,
+  graphTitle: string,
+  columns: string[][],
+  graph: (width: number) => string[]
+) {
+  const width = canvas.width;
   // Keep both runs aligned. Wrap whole columns when the terminal is narrow.
-  const widths = columns.map((column) => Math.max(...column.map(textWidth)));
+  const widths = [
+    Math.max(12, textWidth(graphTitle)),
+    ...columns.map((column) => Math.max(...column.map(textWidth))),
+  ];
   const start = 12;
-  for (let first = 0; first < columns.length;) {
+  for (let first = 0; first < widths.length;) {
     let space = width - start - widths[first];
     let end = first + 1;
-    while (end < columns.length && space >= widths[end] + 2) {
+    while (end < widths.length && space >= widths[end] + 2) {
       space -= widths[end] + 2;
       end++;
     }
@@ -186,16 +211,16 @@ function measurements(canvas: TerminalCanvas, bench: EligibleBench, y: number): 
     for (let i = end - 1; i >= Math.max(first, 1); i--) {
       const size = widths[i];
       edge -= size;
-      columns[i].forEach((value, row) =>
+      columns[i - 1].forEach((value, row) =>
         canvas.put(y + row, edge, value, row ? '' : GRAY, size, true)
       );
       edge -= gap;
     }
     if (first === 0) {
-      const lines = renderDistributions(bench.baselineSamples, bench.candidateSamples, edge - start);
-      canvas.put(y, start, columns[0][0], GRAY);
-      canvas.put(y + 1, start, terminalText(lines.baseline), CYAN);
-      canvas.put(y + 2, start, terminalText(lines.candidate), MAGENTA);
+      const [baseline, candidate] = graph(edge - start);
+      if (graphTitle) canvas.put(y, start, graphTitle, GRAY);
+      canvas.put(y + 1, start, baseline, CYAN);
+      canvas.put(y + 2, start, candidate, MAGENTA);
     }
     canvas.put(y + 1, 0, 'baseline', CYAN);
     canvas.put(y + 2, 0, 'candidate', MAGENTA);
@@ -203,6 +228,22 @@ function measurements(canvas: TerminalCanvas, bench: EligibleBench, y: number): 
     first = end;
   }
   return y;
+}
+
+function frameMeasurements(canvas: TerminalCanvas, bench: FrameComparison, y: number) {
+  const profiles = [bench.baseline, bench.candidate];
+  const summaries = profiles.map(summarizeFrames);
+  const { metric, loop } = bench.baseline;
+  const series = metric === 'gpu' ? 'gpuMs' : metric === 'work' ? 'workMs' : 'intervalMs';
+  const tail = metric === 'stutter' ? 'max' : 'p99';
+  const columns = [
+    [tail === 'max' ? 'peak' : 'p99', ...summaries.map((s) => frameTime(s[series]![tail]))],
+    [loop === 'uncapped' ? 'steps/s' : 'fps', ...summaries.map((s) => frameRate(s, false))],
+    ['long frames', ...summaries.map((s) => longFrames(s) ?? '—')],
+  ];
+  measurementRows(canvas, y, '', columns, (width) =>
+    frameSparklines(profiles, series, width).map((row) => row.bars)
+  );
 }
 
 function detailLines(
@@ -224,11 +265,37 @@ function detailLines(
       ? `${bench.key.group} › ${name(bench)}`
       : name(bench);
   let y = 0;
-  for (const line of wrapText(title, width)) canvas.put(y++, 0, line, BOLD);
   const note = (text: string, color = GRAY) => {
     for (const line of wrapText(text, width)) canvas.put(y++, 0, line, color);
   };
-  const warnings = bench.kind === 'eligible' ? [...(bench.warnings ?? [])] : [];
+  note(title, BOLD);
+  if (bench.kind === 'frames') {
+    const metric = {
+      stutter: 'stutter per run',
+      interval: 'avg frame time',
+      gpu: 'GPU mean of medians',
+      work: 'CPU mean of medians',
+    }[bench.baseline.metric];
+    const runs = bench.baseline.traces.length;
+    const samples = bench.paired
+      ? runs + (runs === 1 ? ' pair' : ' pairs')
+      : runs + ' + ' + bench.candidate.traces.length + ' independent runs';
+    const test = samples + ' ✦ p ' + pValue(bench.p);
+    if (textWidth(title + test) + 2 <= width) canvas.put(0, 0, test, GRAY, width, true);
+    else note(test);
+    if (width >= 71 && textWidth(title + metric + test) + 5 <= width) {
+      canvas.put(0, textWidth(title), ' ✦ ' + metric, GRAY);
+    } else {
+      const values =
+        width < 71 ? frameTime(bench.baselineMs) + ' → ' + frameTime(bench.candidateMs) : '';
+      if (values && textWidth(metric + values) + 2 > width) {
+        note(metric);
+        note(values);
+      } else note(values ? metric + '  ' + values : metric);
+    }
+  }
+  const warnings =
+    bench.kind === 'eligible' || bench.kind === 'frames' ? [...(bench.warnings ?? [])] : [];
   if (bench.kind === 'eligible' && bench.comparisonResolution > config.minDelta) {
     warnings.push(
       `min detectable change ±${Number((bench.comparisonResolution * 100).toPrecision(2))}%`
@@ -248,6 +315,8 @@ function detailLines(
       consistency(canvas, bench, y, 0, width);
       confidenceInterval(canvas, bench, result, config, y + 6, 0, width);
     }
+  } else if (bench.kind === 'frames') {
+    frameMeasurements(canvas, bench, y + 1);
   } else if (bench.kind === 'changed') {
     note('output changed', RED);
     note(`baseline ${formatNs(bench.baselineP50)} → candidate ${formatNs(bench.candidateP50)}`);
@@ -317,12 +386,11 @@ export function renderCompareView(
   const pinned = warnings.length <= height - 8;
   const header = 1 + (pinned ? warnings.length : 0) + Number(height >= 20);
   const details = detailLines(result, config, selected, innerWidth, colors, pinned ? [] : warnings);
-  const detailHeight = Math.min(
-    details.length + 1,
-    innerWidth >= 71 ? 16 : 24,
-    height - 8,
-    height - header - 4
-  );
+  const available = height - header - 4;
+  const detailHeight =
+    result.benches[selected]?.kind === 'frames'
+      ? Math.min(details.length + 1, available)
+      : Math.min(details.length + 1, available, innerWidth >= 71 ? 16 : 24, height - 8);
   const detailTop = height - detailHeight - 1;
   const pageSize = detailTop - header - 2;
   const maxDetailOffset = Math.max(0, details.length - detailHeight + 1);
@@ -369,7 +437,8 @@ export function renderCompareView(
   );
   const wide = innerWidth >= 71;
   const gap = innerWidth >= 86 ? 3 : 1;
-  const listColumns = wide ? [12, 13, 11, 12] : [11, 12];
+  const frames = wide && result.benches.some((b) => b.kind === 'frames');
+  const listColumns = frames ? [7, 10, 10, 11, 12] : wide ? [12, 13, 11, 12] : [11, 12];
   const titleWidth = innerWidth - listColumns.reduce((sum, size) => sum + size + gap, 0);
   const listRow = (
     row: number,
@@ -388,8 +457,12 @@ export function renderCompareView(
   listRow(
     header,
     'benchmark',
-    wide ? ['baseline p50', 'candidate p50', 'change', 'verdict'] : ['change', 'verdict'],
-    wide ? [CYAN, MAGENTA, GRAY, GRAY] : [GRAY, GRAY]
+    frames
+      ? ['metric', 'baseline', 'candidate', 'change', 'verdict']
+      : wide
+        ? ['baseline p50', 'candidate p50', 'change', 'verdict']
+        : ['change', 'verdict'],
+    frames ? [GRAY, CYAN, MAGENTA, GRAY, GRAY] : wide ? [CYAN, MAGENTA, GRAY, GRAY] : [GRAY, GRAY]
   );
   const entries: Array<{ text?: string; color?: string; index?: number }> = [];
   let file = '';
@@ -424,28 +497,49 @@ export function renderCompareView(
     const active = entry.index === selected;
     if (active) canvas.fill(row, '\x1b[48;5;236m' + WHITE);
     const title = `${active ? '›' : ' '}${wide ? '   ' : ' '}${name(bench)}`;
-    const delta = bench.kind === 'eligible' ? formatDelta(bench.hl) : '—';
+    const delta =
+      bench.kind === 'eligible'
+        ? formatDelta(bench.hl)
+        : bench.kind === 'frames'
+          ? frameChange(bench)
+          : '—';
     const times =
-      bench.kind === 'eligible' || bench.kind === 'changed'
-        ? [formatNs(bench.baselineP50), formatNs(bench.candidateP50)]
-        : ['—', '—'];
+      bench.kind === 'frames'
+        ? [frameTime(bench.baselineMs), frameTime(bench.candidateMs)]
+        : bench.kind === 'eligible' || bench.kind === 'changed'
+          ? [formatNs(bench.baselineP50), formatNs(bench.candidateP50)]
+          : ['—', '—'];
+    if (frames) {
+      const metric =
+        bench.kind === 'frames'
+          ? { interval: 'frame', stutter: 'stutter', work: 'CPU', gpu: 'GPU' }[bench.baseline.metric]
+          : bench.kind === 'eligible' || bench.kind === 'changed'
+            ? 'p50'
+            : '—';
+      times.unshift(metric);
+    }
     const ink = active && color === GRAY ? WHITE : color;
     listRow(
       row,
       title,
       wide ? [...times, delta, label] : [delta, label],
-      wide ? [WHITE, WHITE, ink, ink] : [ink, ink],
+      frames ? [GRAY, WHITE, WHITE, ink, ink] : wide ? [WHITE, WHITE, ink, ink] : [ink, ink],
       active
     );
   });
   canvas.put(detailTop - 1, 1, '━'.repeat(innerWidth), DARK_GRAY);
   const position = `${result.benches.length ? selected + 1 : 0}/${result.benches.length}`;
+  const navigation =
+    result.benches[selected]?.kind === 'frames' ? '↑↓ bench   ←→ metric' : '↑↓ select';
   const keys = maxDetailOffset
-    ? `↑↓ select   [ ] details ${detailOffset + 1}/${maxDetailOffset + 1}`
-    : '↑↓ select   pgup pgdn page';
-  let controls = `${keys}   esc / q exit`;
+    ? `[ ] details ${detailOffset + 1}/${maxDetailOffset + 1}`
+    : 'pgup pgdn page';
+  let controls = `${navigation}   ${keys}   esc / q exit`;
   if (textWidth(controls) + textWidth(position) + 2 > innerWidth) {
-    controls = `↑↓ select${maxDetailOffset ? '   [ ] details' : ''}   q exit`;
+    controls = `${navigation}${maxDetailOffset ? '   [ ] details' : ''}   q exit`;
+    if (textWidth(controls) + textWidth(position) + 2 > innerWidth) {
+      controls = '↑↓ bench  ←→ metric  [ ]  q exit';
+    }
   }
   canvas.put(height - 1, 1, controls, GRAY, innerWidth - textWidth(position) - 2);
   canvas.put(height - 1, 1, position, GRAY, innerWidth, true);

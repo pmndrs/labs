@@ -22,6 +22,7 @@ Options
   -f, --force                   Overwrite an existing result with the same name
   -b, --baseline                Set the saved result as the baseline
   -c, --compare                 Compare the saved result against the baseline
+      --quick                   Record one block without setting a baseline
       --blocks <n>              Fresh process blocks per bench
       --runtime <name>          node, chrome, firefox, webkit, or bun
       --against <rev|dir>       Run that tree interleaved with the working tree and compare
@@ -49,6 +50,7 @@ export function checkOptions(command: string, args: string[]): void {
         '--no-save',
         '--json',
         '--fail-on-slower',
+        '--quick',
       ],
       values: [
         '-n',

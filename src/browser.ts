@@ -1,6 +1,6 @@
 import { getBenchRegistry } from './index.ts';
 import { measure, run } from './bench/index.ts';
-import { runTrialAt, trialAt } from './bench/main.ts';
+import { blockJobs, runTrialAt, trialAt, type B } from './bench/main.ts';
 import { gpuDevice, probeGpuRate } from './bench/lib/gpu.ts';
 import type { BlockPlan, MeasureOptions, Trial } from './bench/types.ts';
 import { ChromeGcObservation } from './bench/lib/chrome-gc.ts';
@@ -9,15 +9,6 @@ import { calibrateClock } from './bench/lib/clock.ts';
 import { gc } from './bench/lib/runtime.ts';
 
 export { assert, AssertionError, bench, defineConfig, getBenchRegistry, group } from './index.ts';
-
-export interface BlockJob {
-  index: number;
-  name: string;
-  group: string;
-  cases: number;
-  gc: boolean;
-  gpu: boolean;
-}
 
 export interface BlockResult {
   trial: Trial;
@@ -47,21 +38,8 @@ export const browserHarness = {
       format: 'quiet',
       calibrate: clock,
       tune: { ...clock, ...tune, heap: false },
-      execute: async (jobs: Array<{ trial: any; index: number }>) => {
-        const registry = getBenchRegistry();
-        return new Map(
-          await (globalThis as any).__labsExecute(
-            jobs.map(({ trial, index }): BlockJob => ({
-              index,
-              name: trial._name || 'anonymous',
-              group: registry[index]?.groupName ?? '',
-              cases: [...trial._names()].length,
-              gc: trial._gc !== false,
-              gpu: trial._gpu,
-            }))
-          )
-        );
-      },
+      execute: async (jobs: Array<{ trial: B; index: number }>) =>
+        new Map(await (globalThis as any).__labsExecute(blockJobs(jobs, getBenchRegistry()))),
     });
     const registry = getBenchRegistry();
     result.benchmarks.forEach((trial, index) => {

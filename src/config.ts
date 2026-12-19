@@ -65,6 +65,11 @@ export interface LabsConfig {
   counters?: string;
 }
 
+/** Full runs need at least two independent observations. */
+export function fullBlockCount(blocks: number): number {
+  return Number.isFinite(blocks) && blocks >= 2 ? Math.floor(blocks) : 2;
+}
+
 export function defineConfig(config: Partial<LabsConfig> & Pick<LabsConfig, 'benchDir'>): LabsConfig {
   return {
     benchMatch: '**/*.bench.ts',

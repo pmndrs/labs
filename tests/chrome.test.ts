@@ -115,6 +115,72 @@ describe('Chrome benchmarks', () => {
   );
 
   it.skipIf(!executablePath)(
+    'records one animation replay with warmup and the last frame in quick mode',
+    { timeout: 60_000 },
+    () => {
+      setup(`import { bench } from '@pmndrs/labs';
+        bench.frames<number>('scene', function* () {
+          const gl = document.createElement('canvas').getContext('webgl2');
+          let position = 0;
+          function step({ input }) {
+            position += input;
+            if (gl) {
+              gl.clearColor(position / 28, 0, 0, 1);
+              gl.clear(gl.COLOR_BUFFER_BIT);
+            }
+            return { memoryBytes: position };
+          }
+          yield gl ? { gl, step } : step;
+          return position;
+        }).warmup(2).frames(5).input(i => i + 1);
+        bench.frames('uncapped', function*(){
+          yield () => {};
+        }).hz('uncapped').warmup(0).frames(4);`);
+      const output = run('--runtime', 'chrome', '--quick');
+      expect(output.status, output.stderr).toBe(0);
+      const [{ frames }, uncapped] = JSON.parse(output.stdout).benches;
+      expect(frames.loop).toBe('raf');
+      expect(frames.native).toBe(true);
+      expect(frames.hz).toBe(Math.round(frames.traces[0].idleHz));
+      expect(uncapped.frames.loop).toBe('uncapped');
+      expect(uncapped.frames.traces[0].idleHz).toBeUndefined();
+      expect(frames.traces).toHaveLength(1);
+      const [trace] = frames.traces;
+      expect(trace.intervalMs).toHaveLength(5);
+      expect(trace.workMs).toHaveLength(5);
+      expect(trace.memoryBytes).toEqual([6, 10, 15, 21, 28]);
+      expect(trace.cpuRate).toBeGreaterThan(0);
+      if (trace.gpuMs) {
+        expect(trace.gpuMs).toHaveLength(5);
+        expect(frames.renderSizes).toEqual([[0, 300, 150]]);
+      }
+      const saved = loadResult(join(project, '.labs'), 'chrome-test');
+      const stats = saved.files[0].benchmarks[0].runs[0].stats!;
+      expect(stats.snapshot).toBe(28);
+      expect(stats.gc).toMatchObject({ iterations: 5, elapsed: expect.any(Number) });
+    }
+  );
+
+  it.skipIf(!executablePath)(
+    'rejects an unsupported animation rate before setup',
+    { timeout: 60_000 },
+    () => {
+      setup(`import { bench } from '@pmndrs/labs';
+      bench.frames('over target', function*(){
+        throw new Error('setup should not run');
+      }).hz(10000).warmup(0).frames(4);`);
+      const output = run('--runtime', 'chrome', '--quick');
+      expect(output.status, output.stderr).toBe(1);
+      const [result] = JSON.parse(output.stdout).benches;
+      expect(result).toMatchObject({
+        status: 'failed',
+        message: expect.stringContaining('10000 Hz target exceeds'),
+      });
+      expect(result.frames).toBeUndefined();
+    }
+  );
+
+  it.skipIf(!executablePath)(
     'counts actual sampling GC and measures ArrayBuffer allocations after timing',
     { timeout: 60_000 },
     () => {
