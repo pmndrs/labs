@@ -6,7 +6,7 @@ import { clockWarning } from './lib/clock.ts';
 import { now as runtimeNow } from './lib/runtime.ts';
 import { samplingShift } from './lib/warmup.ts';
 import type { BenchState, BlockPlan, MeasureOptions, Stats } from './types.ts';
-import { inputDigest } from './lib/snapshot.ts';
+import { argumentDigest, inputDigest } from './lib/snapshot.ts';
 
 export interface FrameOptions<Input = undefined> {
   frames?: number;
@@ -75,11 +75,6 @@ function randomSource(seed: number) {
   return () => (seed = (Math.imul(1664525, seed) + 1013904223) >>> 0) / 4294967296;
 }
 
-export function frameArgs(args: Record<string, unknown> = {}) {
-  const names = Object.keys(args).sort();
-  if (names.length) return inputDigest(names.map((name) => [name, args[name]]));
-}
-
 export async function planFrames<Input>(
   options: FrameOptions<Input>,
   { frameHz, args }: Pick<BlockPlan, 'frameHz'> & Pick<MeasureOptions, 'args'>
@@ -102,6 +97,7 @@ export async function planFrames<Input>(
     throw new RangeError('Expected a 32-bit unsigned seed');
   if (!['interval', 'work', 'gpu', 'stutter'].includes(metric))
     throw new TypeError('Invalid frame metric');
+  const bound = args && argumentDigest(args);
   const browser = typeof window !== 'undefined';
   const loop = target === 'uncapped' ? 'uncapped' : browser ? 'raf' : 'paced';
   const native = loop === 'raf' && target === undefined;
@@ -117,7 +113,7 @@ export async function planFrames<Input>(
   }));
   const profile: FrameProfile = { loop, frames, warmup, hz, seed, metric, traces: [] };
   if (native) profile.native = true;
-  if (args) profile.args = frameArgs(args);
+  if (bound) profile.args = bound;
   if (options.input) profile.inputs = inputDigest(steps.map((s) => s.input));
   if (browser) profile.viewport = [innerWidth, innerHeight, devicePixelRatio];
   return { profile, steps, idleHz, state: { seed, random: randomSource(seed) } };

@@ -36,8 +36,8 @@ Options
   -h, --help                    Show this help`;
 }
 
-/** Rejects options a command does not accept before any work starts. */
-export function checkOptions(command: string, args: string[]): void {
+/** Validate options and return the positional arguments in order. */
+export function checkOptions(command: string, args: string[]): string[] {
   const accepted: Record<string, { flags: string[]; values: string[] }> = {
     run: {
       flags: [
@@ -71,10 +71,14 @@ export function checkOptions(command: string, args: string[]): void {
       values: ['--runtime', '-F', '--filter'],
     },
   };
+  const positionals: string[] = [];
   const { flags, values } = accepted[command] ?? { flags: [], values: [] };
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
-    if (!arg.startsWith('-')) continue;
+    if (!arg.startsWith('-')) {
+      positionals.push(arg);
+      continue;
+    }
     const name = arg.split('=')[0];
     if (name === '--run' || name === '--runs')
       error('`--run`/`--runs` are no longer supported; labs is single-run only');
@@ -85,4 +89,5 @@ export function checkOptions(command: string, args: string[]): void {
     if (!flags.includes(name))
       error(`Unknown option "${name}" for bench ${command}. Run bench --help for usage`);
   }
+  return positionals;
 }

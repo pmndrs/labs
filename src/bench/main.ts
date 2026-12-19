@@ -472,7 +472,19 @@ export async function runTrialAt(
 ): Promise<Trial> {
   const trial = trialAt(index);
   await initCounters(await arch(), runtime());
-  return await trial.run(false, tune, plans, only);
+  const result = await trial.run(false, tune, plans, only);
+  // Workers only need display metadata. The digest identifies the measured values.
+  if (result.kind !== 'static') {
+    result.args = {};
+    for (const run of result.runs) {
+      try {
+        run.args = JSON.parse(JSON.stringify(run.args));
+      } catch {
+        run.args = {};
+      }
+    }
+  }
+  return result;
 }
 
 export async function run(

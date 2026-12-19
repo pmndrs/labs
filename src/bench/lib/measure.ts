@@ -16,7 +16,7 @@ import {
   never_optimize,
   now as runtimeNow,
 } from './runtime.ts';
-import { toSnapshot } from './snapshot.ts';
+import { argumentDigest, toSnapshot } from './snapshot.ts';
 import { batchSize, defaults } from './constants.ts';
 import { calibrateClock, clockWarning } from './clock.ts';
 import { createWarmup, isWarmupDone, recordWarmup, samplingShift } from './warmup.ts';
@@ -67,7 +67,18 @@ export async function measure(f: (...args: any[]) => any, opts: MeasureOptions =
   if (opts.$frames && k !== 'yield')
     throw new TypeError('Expected a generator for a frame benchmark');
   if (!k) throw new TypeError('expected generator or one-shot function');
-  return k === 'yield' ? benchGenerator(f, opts) : benchFn(f, opts);
+  let argsDigest: string | null | undefined;
+  if (opts.args && !opts.$frames) {
+    try {
+      argsDigest = argumentDigest(opts.args);
+    } catch {
+      // Opaque values can be timed but cannot establish a comparable workload.
+      argsDigest = null;
+    }
+  }
+  const stats = await (k === 'yield' ? benchGenerator(f, opts) : benchFn(f, opts));
+  if (argsDigest !== undefined) stats.argsDigest = argsDigest;
+  return stats;
 }
 
 function samplingOptions(options: MeasureOptions) {

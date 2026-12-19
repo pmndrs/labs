@@ -359,14 +359,14 @@ describe('frame replay', () => {
     expect(compare(a, b, config).benches[0]).toMatchObject({ kind: 'skipped' });
   });
 
-  it('checks bound arguments in saved replays without a digest', () => {
+  it('skips saved replays with unverifiable arguments', () => {
     const a = recording('before');
     const b = recording('after');
     a.files[0].benchmarks[0].runs[0].args = { size: 1000 };
     b.files[0].benchmarks[0].runs[0].args = { size: 200 };
     expect(compare(a, b, config).benches[0]).toMatchObject({
       kind: 'skipped',
-      reason: expect.stringContaining('args'),
+      reason: expect.stringContaining('arguments'),
     });
   });
 

@@ -184,6 +184,25 @@ describe('CLI options', () => {
       outcome: 'incomplete',
       failures: ['No baseline set'],
     });
+    const saved = spawnSync(process.execPath, cli('alpha', '--quick', '-n', 'preview', '--json'), {
+      cwd,
+      encoding: 'utf8',
+    });
+    expect(saved.status, saved.stderr).toBe(0);
+    const replay = spawnSync(
+      process.execPath,
+      cli('compare', 'preview', '--json', '--fail-on-slower'),
+      {
+        cwd,
+        encoding: 'utf8',
+      }
+    );
+    expect(replay.status, replay.stderr).toBe(2);
+    expect(JSON.parse(replay.stdout)).toMatchObject({
+      outcome: 'incomplete',
+      candidate: 'preview',
+      failures: ['No baseline set'],
+    });
   });
 
   it('compares two saved results by name', () => {
@@ -197,6 +216,19 @@ describe('CLI options', () => {
     });
     expect(output.status, output.stderr).toBe(0);
     expect(JSON.parse(output.stdout).benches).toHaveLength(1);
+    const self = spawnSync(
+      process.execPath,
+      cli('compare', 'one', 'one', '--json', '--fail-on-slower'),
+      {
+        cwd,
+        encoding: 'utf8',
+      }
+    );
+    expect(self.status, self.stderr).toBe(2);
+    expect(JSON.parse(self.stdout)).toMatchObject({
+      outcome: 'incomplete',
+      failures: ['Saved result is the baseline'],
+    });
     const extra = spawnSync(process.execPath, cli('compare', 'one', 'two', 'three'), {
       cwd,
       encoding: 'utf8',

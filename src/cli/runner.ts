@@ -3,12 +3,6 @@ import { basename, dirname, join, posix, relative, resolve, sep } from 'node:pat
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { resolve as resolveModule } from 'import-meta-resolve';
 import { pairFrameProbes } from '../calibration.ts';
-import {
-  compare,
-  comparisonExitCode,
-  unavailableComparison,
-  type CompareResult,
-} from '../compare.ts';
 import type { Inspection } from '../bench/types.ts';
 import { fullBlockCount, type LabsConfig } from '../config.ts';
 import { RuntimeLaunchError } from '../runtime-error.ts';
@@ -23,22 +17,19 @@ import {
   clearResults,
   getBaseline,
   getLabsDir,
-  loadResult,
   resultExists,
   saveResult,
   setBaseline,
-  setLastComparison,
   trimStats,
   uniqueResultName,
 } from '../store.ts';
 import { BLUE, CYAN, DIM, GREEN, RED, RESET, YELLOW } from '../utils/ansi.ts';
 import { runBaselineCommand } from './commands/baseline.ts';
-import { runCompareCommand } from './commands/compare.ts';
+import { reportComparison, runCompareCommand, savedInput } from './commands/compare.ts';
 import { checkOptions, usage } from './help.ts';
 import { runDeleteCommand } from './commands/delete.ts';
 import { runListCommand } from './commands/list.ts';
 import { runPruneCommand } from './commands/prune.ts';
-import { showCompareReport } from './compare-screen.ts';
 import {
   type BenchStatus,
   type ProgressEvent,
@@ -50,7 +41,7 @@ import {
   startFile,
 } from './progress.ts';
 import { showInspectReport } from './inspect-view.ts';
-import { compareJson, inspectJson, runJson } from './json.ts';
+import { inspectJson, runJson } from './json.ts';
 import { showRunReport } from './run-screen.ts';
 import { runStatus } from './run-view.ts';
 import { isInteractiveTerminal } from './screen.ts';
@@ -79,13 +70,56 @@ function globBenchFiles(dir: string, pattern: string, resultsDir: string): strin
         entry.isFile() &&
         posix.matchesGlob(relative(dir, full).split(sep).join('/'), match)
       ) {
-        results.push(full);
+        results.push(relative(dir, full).split(sep).join('/'));
       }
     }
   }
 
-  walk(dir);
-  return results.sort();
+  if (existsSync(dir)) walk(dir);
+  return results;
+}
+
+/** Match relative paths and tags across every tree before scheduling either side. */
+function selectBenchFiles(
+  dirs: string[],
+  pattern: string,
+  resultsDir: string,
+  filters: string[],
+  allowEmpty: boolean
+) {
+  const paths = dirs.flatMap((dir) => globBenchFiles(dir, pattern, resolve(dir, resultsDir)));
+  const allFiles = [...new Set(paths)].sort();
+  if (!allFiles.length && !allowEmpty)
+    error(`No bench files found matching "${pattern}" in ${dirs[0]}`);
+
+  const tags = filters.filter((token) => token.startsWith('@'));
+  const names = filters.filter((token) => !token.startsWith('@'));
+  let selected = allFiles;
+  if (names.length) {
+    const normalize = (s: string) => s.toLowerCase().replace(/[-\s_]+/g, '');
+    const matched = new Set<string>();
+    const missing: string[] = [];
+    for (const token of names) {
+      const norm = normalize(token);
+      const matches = allFiles.filter((file) => normalize(file).includes(norm));
+      if (!matches.length) missing.push(token);
+      for (const file of matches) matched.add(file);
+    }
+    if (missing.length)
+      error(`No file matching: ${missing.join(', ')}. Available: ${allFiles.join(', ')}`);
+    selected = [...matched];
+  }
+  if (tags.length) {
+    selected = selected.filter((path) =>
+      dirs.some((dir) => {
+        const file = join(dir, path);
+        return existsSync(file) && fileHasAnyTag(readFileSync(file, 'utf-8'), tags);
+      })
+    );
+  }
+  if (!selected.length && !allowEmpty)
+    error(`No bench files matched the provided filters. Available: ${allFiles.join(', ')}`);
+  return { selected, tagEnv: tags.length ? tags.join(',') : undefined };
 }
 
 /** Resolve the counters module from the config file so the project's own install is used. */
@@ -186,6 +220,7 @@ class Collection {
     freq: 0,
   };
   files: SavedFile[] = [];
+  crashes: NonNullable<SavedResult['crashes']> = [];
   inspections: Array<Inspection | undefined> = [];
   envData: FreqSample[] = [];
   diagnostics = emptyDiagnostics();
@@ -251,8 +286,11 @@ class Collection {
   }
 
   get failed(): boolean {
-    return this.files.some((file) =>
-      file.benchmarks.some((trial) => trial.runs.some((run) => run.error !== undefined))
+    return (
+      this.crashes.length > 0 ||
+      this.files.some((file) =>
+        file.benchmarks.some((trial) => trial.runs.some((run) => run.error !== undefined))
+      )
     );
   }
 }
@@ -298,7 +336,7 @@ export async function runCLI(args: string[]) {
   ].includes(args[0])
     ? args[0]
     : 'run';
-  checkOptions(command, command === args[0] ? args.slice(1) : args);
+  const positionals = checkOptions(command, command === args[0] ? args.slice(1) : args);
 
   const cwd = process.cwd();
   const configCandidates = ['labs.config.ts', 'benches/labs.config.ts'].map((p) => resolve(cwd, p));
@@ -356,7 +394,7 @@ export async function runCLI(args: string[]) {
   // engine did with each workload instead of how long it took.
   const inspecting = subcmd === 'inspect';
   const benchArgs = subcmd === 'run' || inspecting ? args.slice(1) : args;
-  const shouldSave = !benchArgs.includes('--no-save');
+  const saveRequested = !benchArgs.includes('--no-save');
   const json = benchArgs.includes('--json');
   const bytecode = benchArgs.includes('--bytecode');
   const benchFilter = flagValue(benchArgs, '--filter') ?? flagValue(benchArgs, '-F');
@@ -366,83 +404,6 @@ export async function runCLI(args: string[]) {
   const interactive = !json && isInteractiveTerminal();
 
   const benchDir = resolve(dirname(configPath), config.benchDir);
-  if (!existsSync(benchDir)) error(`benchDir not found: ${benchDir}`);
-
-  const allFiles = globBenchFiles(benchDir, config.benchMatch, labsDir);
-  if (allFiles.length === 0)
-    error(`No bench files found matching "${config.benchMatch}" in ${benchDir}`);
-
-  const label = (f: string) => relative(benchDir, f).replace(/\\/g, '/');
-
-  let selected: string[];
-  let tagEnv: string | undefined;
-
-  {
-    const flagTakesValue = new Set([
-      '-n',
-      '--name',
-      '-m',
-      '--message',
-      '--blocks',
-      '--runtime',
-      '--against',
-      '--candidate',
-      '-F',
-      '--filter',
-    ]);
-    // Every positional is a filter token, so quoting the whole filter is optional.
-    const tokens: string[] = [];
-    for (let i = 0; i < benchArgs.length; i++) {
-      const a = benchArgs[i];
-      if (a.startsWith('-')) {
-        if (flagTakesValue.has(a)) i++;
-        continue;
-      }
-      tokens.push(...a.split(/\s+/).filter(Boolean));
-    }
-
-    const tagFilters = tokens.filter((t) => t.startsWith('@'));
-    const nameFilters = tokens.filter((t) => !t.startsWith('@'));
-    tagEnv = tagFilters.length > 0 ? tagFilters.join(',') : undefined;
-
-    if (nameFilters.length > 0) {
-      const normalize = (s: string) => s.toLowerCase().replace(/[-\s_]+/g, '');
-      const seen = new Set<string>();
-      const missing: string[] = [];
-      selected = [];
-      for (const token of nameFilters) {
-        const norm = normalize(token);
-        const match = allFiles.find((f) => normalize(label(f)).includes(norm));
-        if (!match) {
-          missing.push(token);
-          continue;
-        }
-        if (!seen.has(match)) {
-          seen.add(match);
-          selected.push(match);
-        }
-      }
-      if (missing.length > 0) {
-        error(
-          `No file matching: ${missing.join(', ')}. Available: ${allFiles.map(label).join(', ')}`
-        );
-      }
-    } else {
-      selected = allFiles;
-    }
-
-    if (tagFilters.length > 0) {
-      selected = selected.filter((file) => fileHasAnyTag(readFileSync(file, 'utf-8'), tagFilters));
-    }
-    if (selected.length === 0) {
-      error(
-        `No bench files matched the provided filters. Available: ${allFiles.map(label).join(', ')}`
-      );
-    }
-
-    if (!interactive) console.log(`${CYAN}labs${RESET}`);
-  }
-
   const blocksFlag = flagValue(benchArgs, '--blocks');
   if (blocksFlag !== undefined && (!Number.isInteger(Number(blocksFlag)) || Number(blocksFlag) < 2)) {
     error(`Invalid --blocks value "${blocksFlag}" — expected an integer ≥ 2`);
@@ -537,6 +498,15 @@ export async function runCLI(args: string[]) {
       };
   const reference = againstSpec ? side(open(againstSpec)) : undefined;
   const sides = reference ? [candidate, reference] : [candidate];
+  const { selected, tagEnv } = selectBenchFiles(
+    sides.map((side) => side.benchDir),
+    config.benchMatch,
+    relative(benchDir, labsDir),
+    positionals.flatMap((arg) => arg.split(/\s+/).filter(Boolean)),
+    !!reference || shouldCompare
+  );
+  if (!interactive) console.log(`${CYAN}labs${RESET}`);
+
   const git = candidate.git;
 
   // Default names come from the commit when in a repo (abc1234, abc1234-dirty,
@@ -550,10 +520,10 @@ export async function runCLI(args: string[]) {
   const suppliedName = flagValue(benchArgs, '-n') ?? flagValue(benchArgs, '--name');
   const saveName = suppliedName ?? defaultName();
 
-  if (quick && shouldSave && getBaseline(labsDir) === saveName)
+  if (quick && saveRequested && getBaseline(labsDir) === saveName)
     error('A quick run cannot overwrite the baseline. Choose another name.');
   const forceOverwrite = benchArgs.includes('--force') || benchArgs.includes('-f');
-  if (shouldSave && !forceOverwrite && resultExists(labsDir, saveName)) {
+  if (saveRequested && !forceOverwrite && resultExists(labsDir, saveName)) {
     if (!interactive)
       error(
         `A result named "${saveName}" already exists. Pass --force to overwrite it or -n to pick a name`
@@ -571,9 +541,8 @@ export async function runCLI(args: string[]) {
   const tmpDir = join(cwd, 'node_modules', '.cache', 'labs-tmp');
   mkdirSync(tmpDir, { recursive: true });
 
-  const crashes: Array<{ file: string; error: string }> = [];
   // The live view lists one entry per file and side
-  const entryName = (f: string, s: Side) => (reference ? `${label(f)} ${gitHint(s.git!)}` : label(f));
+  const entryName = (f: string, s: Side) => (reference ? `${f} ${gitHint(s.git!)}` : f);
   const progress = createProgress(
     saveName,
     selected.flatMap((f) => sides.map((s) => entryName(f, s))),
@@ -597,12 +566,11 @@ export async function runCLI(args: string[]) {
   view?.start();
   if (checkouts.length) process.once('SIGINT', () => process.exit(130));
   for (const [index, f] of selected.entries()) {
-    const specs: WorkerSpec[] = [];
     const bunConfigs: string[] = [];
     const absent: string[] = [];
-    const ran: Array<{ side: Side; entry: number; file: string; resultFile: string }> = [];
+    const jobs: Array<{ side: Side; entry: number; spec: WorkerSpec; resultFile: string }> = [];
     for (const [i, s] of sides.entries()) {
-      const file = join(s.benchDir, relative(benchDir, f));
+      const file = join(s.benchDir, f);
       const entry = index * sides.length + i;
       if (!existsSync(file)) {
         absent.push(gitHint(s.git!));
@@ -610,14 +578,13 @@ export async function runCLI(args: string[]) {
         continue;
       }
       const resultFile = join(tmpDir, `${basename(f, '.ts')}-${i}-${Date.now()}.json`);
-      ran.push({ side: s, entry, file: label(f), resultFile });
       if (view) startFile(progress, entry, Date.now());
       const bunConfig = runtime === 'bun' ? `${resultFile}.tsconfig.json` : undefined;
       if (bunConfig) {
         await writeBunConfig(file, bunConfig);
         bunConfigs.push(bunConfig);
       }
-      specs.push({
+      const spec: WorkerSpec = {
         ...(runtime === 'bun' ? { execPath: config.bun?.executablePath ?? 'bun' } : {}),
         args:
           runtime === 'bun'
@@ -645,43 +612,43 @@ export async function runCLI(args: string[]) {
           ...(benchFilter ? { LABS_GREP_NAME: benchFilter } : {}),
           ...(reference ? { LABS_LABEL: `${DIM}${gitHint(s.git!)}${RESET}` } : {}),
         },
-        ...(reference ? { name: gitHint(s.git!) } : {}),
         ...(live ? { live: live(entry) } : {}),
-      });
+      };
+      jobs.push({ side: s, entry, resultFile, spec });
     }
     if (!live) {
       const pairing = reference ? ` ${DIM}${gitHint(git!)} ⇄ ${gitHint(reference.git!)}${RESET}` : '';
-      console.log(`\n${BLUE}▶ ${label(f)}${RESET}${pairing}`);
+      console.log(`\n${BLUE}▶ ${f}${RESET}${pairing}`);
     }
     if (!view) {
       for (const at of absent) {
         console.log(`${YELLOW}⚠${RESET} not present at ${at}, skipped there`);
       }
     }
-    let crash: string | undefined;
-    try {
-      if (specs.length) await runWorkers(specs);
-    } catch (err) {
-      process.exitCode = 1;
-      crash =
-        runtime === 'bun' && (err as NodeJS.ErrnoException).syscall?.startsWith('spawn')
-          ? new RuntimeLaunchError('bun', err, config.bun?.executablePath).message
-          : (err as Error).message;
-      crashes.push({ file: label(f), error: crash });
-      if (!view) console.error(`${RED}✖${RESET} ${crash}`);
-    } finally {
+    const errors = await runWorkers(jobs.map((job) => job.spec)).finally(() => {
       for (const config of bunConfigs) rmSync(config, { force: true });
-    }
-    const collected = ran.map(({ side, entry, file, resultFile }) => ({
-      side,
-      entry,
-      saved: side.collected.collect(file, resultFile),
-    }));
+    });
+    const collected = jobs.map(({ side, entry, resultFile }, index) => {
+      const saved = side.collected.collect(f, resultFile);
+      const err = errors[index];
+      let crash = err?.message;
+      if (
+        runtime === 'bun' &&
+        (err as NodeJS.ErrnoException | undefined)?.syscall?.startsWith('spawn')
+      )
+        crash = new RuntimeLaunchError('bun', err, config.bun?.executablePath).message;
+      if (!saved) crash ??= 'No worker result';
+      if (crash !== undefined) {
+        side.collected.crashes.push({ file: f, error: crash });
+        if (!view) console.error(`${RED}✖${RESET} ${entryName(f, side)} ✦ ${crash}`);
+      }
+      return { side, entry, saved, crash };
+    });
     if (collected[0]?.saved && collected[1]?.saved)
       pairFrameProbes(collected[0].saved, collected[1].saved);
     if (!view) continue;
-    for (const { side: s, entry, saved } of collected) {
-      if (!saved) {
+    for (const { side: s, entry, saved, crash } of collected) {
+      if (!saved || crash !== undefined) {
         finishFile(progress, entry, Date.now(), { error: crash ?? 'no result' });
         continue;
       }
@@ -709,6 +676,7 @@ export async function runCLI(args: string[]) {
     blocks,
     context: s.collected.noop,
     files: s.collected.files,
+    ...(s.collected.crashes.length ? { crashes: s.collected.crashes } : {}),
     environment: {
       freqs: s.collected.envData,
       ...(partnerOf(s) ? { paired: partnerOf(s)!.collected.envData } : {}),
@@ -716,32 +684,19 @@ export async function runCLI(args: string[]) {
   });
   const result = buildResult(candidate, saveName, description);
 
-  const applyOutcome = (compared: CompareResult) => {
-    const code = comparisonExitCode(compared, failOnSlower);
-    if (code && process.exitCode !== 1) process.exitCode = code;
-  };
-
-  if (candidate.collected.benchCount === 0) {
+  const crashes = sides.flatMap((side) => side.collected.crashes);
+  const hasCases = sides.some((side) => side.collected.benchCount > 0);
+  const shouldSave = saveRequested && hasCases;
+  if (!hasCases) {
     const filters = [...(tagEnv?.split(',') ?? []), ...(benchFilter ? [`"${benchFilter}"`] : [])];
     const message = 'No benches ran' + (filters.length ? ' for ' + filters.join(', ') : '');
     console.log(`\n${YELLOW}⚠${RESET} ${message}${inspecting ? '' : ', nothing to save'}`);
-    const compared =
-      shouldCompare || reference
-        ? unavailableComparison(
-            result,
-            reference ? gitHint(reference.git!) : (getBaseline(labsDir) ?? ''),
-            message
-          )
-        : undefined;
-    if (compared) applyOutcome(compared);
-    if (json)
-      emit({
-        ...(!inspecting ? { name: saveName, saved: false } : {}),
-        benches: [],
-        crashes,
-        ...(compared ? { comparison: compareJson(compared) } : {}),
-      });
-    return;
+    if (!reference && !shouldCompare) {
+      if (candidate.collected.failed) process.exitCode = 1;
+      if (json)
+        emit({ ...(!inspecting ? { name: saveName, saved: false } : {}), benches: [], crashes });
+      return;
+    }
   }
 
   if (inspecting) {
@@ -780,16 +735,10 @@ export async function runCLI(args: string[]) {
   };
 
   if (reference) {
-    if (sides.some((s) => s.collected.failed)) process.exitCode = 1;
     if (shouldSave) saveResult(labsDir, result);
     // Named after its commit like any default run, once the candidate holds its name.
     const refResult = buildResult(reference, defaultName(reference.git));
-    if (shouldSave) {
-      saveResult(labsDir, refResult);
-      setLastComparison(labsDir, refResult.name, saveName);
-    }
-    const compared = compare(refResult, result, config);
-    applyOutcome(compared);
+    if (shouldSave) saveResult(labsDir, refResult);
 
     const savedLine = (r: SavedResult) => {
       if (!shouldSave) return undefined;
@@ -804,23 +753,27 @@ export async function runCLI(args: string[]) {
       report(candidate, savedLine(result));
     };
     if (!interactive) reports();
+    const comparison = await reportComparison(ctx, refResult, result, {
+      json,
+      failOnSlower,
+      saved: shouldSave,
+    });
     if (json) {
       emit({
         ...runJson(result, config, shouldSave),
         reference: runJson(refResult, config, shouldSave),
-        comparison: compareJson(compared),
+        comparison,
         crashes,
       });
       return;
     }
-    await showCompareReport(compared, config);
     if (interactive) reports();
     return;
   }
 
   const { files } = candidate.collected;
-  const checksFailed = candidate.collected.failed || crashes.length > 0;
-  if (checksFailed) process.exitCode = 1;
+  const checksFailed = candidate.collected.failed;
+  if (!shouldCompare && checksFailed) process.exitCode = 1;
   let markedBaseline = false;
   let saveMsg: string | undefined;
   if (shouldSave) {
@@ -845,25 +798,14 @@ export async function runCLI(args: string[]) {
   if (!interactive) report(candidate, saveMsg);
   if (!shouldCompare && interactive) await showRunReport(result, config, shouldSave);
 
-  let comparison: ReturnType<typeof compareJson> | null = null;
+  let comparison = null;
   if (shouldCompare) {
-    const baselineName = getBaseline(labsDir);
-    let compared: CompareResult;
-    if (!baselineName || !resultExists(labsDir, baselineName)) {
-      compared = unavailableComparison(
-        result,
-        baselineName ?? '',
-        baselineName ? 'Baseline result is missing' : 'No baseline set'
-      );
-    } else if (shouldSave && baselineName === saveName) {
-      compared = unavailableComparison(result, baselineName, 'Saved result is the baseline');
-    } else {
-      compared = compare(loadResult(labsDir, baselineName), result, config);
-      if (shouldSave) setLastComparison(labsDir, baselineName, saveName);
-    }
-    applyOutcome(compared);
-    if (json) comparison = compareJson(compared);
-    else await showCompareReport(compared, config);
+    const baseline = savedInput(labsDir, getBaseline(labsDir), 'No baseline set');
+    comparison = await reportComparison(ctx, baseline, result, {
+      json,
+      failOnSlower,
+      saved: shouldSave,
+    });
   }
   if (interactive) report(candidate, saveMsg);
   if (json)

@@ -388,7 +388,7 @@ describe('agent output', () => {
     }
   });
 
-  it('reports an incomplete comparison when a runtime mismatch prevents every verdict', () => {
+  it('blocks timing verdicts across runtimes without hiding correctness failures', () => {
     const a = result('a', steady),
       b = result('b', steady);
     b.hardware.runtime = 'chrome';
@@ -400,6 +400,23 @@ describe('agent output', () => {
     });
     expect(comparisonExitCode(comparison, false)).toBe(0);
     expect(comparisonExitCode(comparison, true)).toBe(2);
+
+    a.files[0].benchmarks[0].runs[0].stats!.snapshot = 1;
+    b.files[0].benchmarks[0].runs[0].stats!.snapshot = 2;
+    expect(compare(a, b, config)).toMatchObject({
+      outcome: 'failed',
+      benches: [{ kind: 'changed' }],
+    });
+
+    b.files[0].benchmarks[0].runs[0].error = { message: 'bad output' };
+    const failed = compare(a, b, config);
+    expect(compareJson(failed)).toMatchObject({
+      outcome: 'failed',
+      failures: [expect.stringContaining('runtime')],
+      benches: [{ verdict: 'failed', reason: expect.stringContaining('bad output') }],
+    });
+    expect(comparisonExitCode(failed, true)).toBe(1);
+    expect(comparisonExitCode(failed, false)).toBe(1);
   });
 
   it('skips ambiguous saved cases and different bound arguments', () => {

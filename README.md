@@ -101,7 +101,7 @@ bench --against main
 bench --against ../wt-a --candidate ../wt-b
 ```
 
-Labs matches cases by path under `benchDir`, group and expanded name. Arguments and measurement settings must agree. A missing or ambiguous match gets no speed verdict.
+Labs checks every case selected on either side. A speed verdict requires one match per side by path under `benchDir`, group and expanded name. Arguments and measurement settings must agree.
 
 <img src="docs/images/compare.png" width="760" alt="Labs comparison showing a 51.7% drop in time per pose copy, with both timing distributions and a 95% confidence interval" />
 
@@ -334,7 +334,7 @@ pnpm --silent bench --json > run.json
 pnpm --silent bench compare before after --json --fail-on-slower > comparison.json
 ```
 
-The comparison `outcome` is `failed`, `slower`, `incomplete` or `passed`, in that order of precedence. Individual verdicts stay visible even when calibration is unstable.
+Live and saved comparisons share one `outcome` across the terminal, JSON and CI. Precedence runs from `failed` to `slower`, `incomplete` and `passed`. A failure on either side always counts.
 
 | Exit code | Default comparison                        | With slowdown checks in CI              |
 | --------- | ----------------------------------------- | --------------------------------------- |
@@ -342,7 +342,7 @@ The comparison `outcome` is `failed`, `slower`, `incomplete` or `passed`, in tha
 | 1         | A benchmark failed or its output changed. | A failure, changed output, or slowdown. |
 | 2         | —                                         | The comparison was incomplete.          |
 
-A comparison is incomplete if it cannot run, a case is missing, skipped or inconclusive, or CPU calibration is unstable. Exit 1 takes precedence.
+A complete comparison requires two compatible runs, stable CPU calibration and a conclusive verdict for every selected case. Missing or skipped cases make it incomplete. Exit 1 takes precedence.
 
 ### Benchmarks
 

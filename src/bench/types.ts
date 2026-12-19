@@ -148,6 +148,7 @@ export interface Stats {
   /** Hardware counters supplied by the runtime backend. */
   counters?: any;
   kind: 'fn' | 'yield' | 'gpu' | 'frames';
+  argsDigest?: string | null;
   frames?: import('./frames.ts').FrameProfile;
   min: number;
   max: number;

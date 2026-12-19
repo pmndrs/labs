@@ -16,11 +16,11 @@ Labs reports `steadyState` only when every block settles, the clock can resolve 
 
 ## Comparison contract
 
-- **Identity** uses the path relative to `benchDir`, group and expanded name. Each side must supply exactly one match. Labs checks arguments, clock, batching and GC observation before comparing timings. Frame replays also require matching settings, inputs and render sizes.
-- **Eligibility** requires the same CPU model, architecture and runtime. A failed check or changed output takes precedence over speed. Warnings preserve valid verdicts.
-- **Outcome** combines all cases. Failures take priority over slowdowns, then incomplete comparisons, then passes. Missing, skipped or inconclusive cases, incompatible environments, no cases or unstable CPU calibration make a comparison incomplete.
+- **Coverage** includes every case selected on either side. Labs matches cases by path relative to `benchDir`, group and expanded name.
+- **Eligibility** requires one match per side with the same arguments, CPU model, architecture, runtime, clock, batching and GC observation. Frame replays also require matching settings, inputs and render sizes.
+- **Outcome** counts worker and benchmark failures on either side, even when timings cannot be compared. Failures and changed outputs take priority over slowdowns, then incomplete comparisons, then passes. Warnings preserve valid verdicts.
 
-Older results may contain only a filename. Labs uses the path as recorded and skips duplicate cases. Rerecord nested suites to retain their directory names.
+Labs fingerprints arguments before setup. Rerun older parameterized benchmarks without fingerprints and nested suites saved without directory names.
 
 ## Microbenchmark verdicts
 

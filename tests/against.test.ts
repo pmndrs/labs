@@ -78,10 +78,10 @@ describe('runWorkers', () => {
     expect(readFileSync(log, 'utf-8')).toMatch(/^(ababab|bababa)$/);
   });
 
-  it('rejects when a worker exits unsuccessfully', async () => {
-    await expect(runWorkers([stub({ ID: 'a' }), stub({ ID: 'b', FAIL: '1' })])).rejects.toThrow(
-      'code 3'
-    );
+  it('reports each worker failure on its own side', async () => {
+    const errors = await runWorkers([stub({ ID: 'a' }), stub({ ID: 'b', FAIL: '1' })]);
+    expect(errors[0]).toBeUndefined();
+    expect(errors[1]?.message).toContain('code 3');
     expect(readFileSync(log, 'utf-8')).toMatch(/^(ababab|bababa)$/);
   });
 
@@ -94,9 +94,9 @@ describe('runWorkers', () => {
   });
 
   it('finishes the surviving worker when its peer fails before requesting a turn', async () => {
-    await expect(
-      runWorkers([stub({ ID: 'a' }), stub({ ID: 'b', FAIL_BEFORE_TURN: '1' })])
-    ).rejects.toThrow('code 3');
+    const errors = await runWorkers([stub({ ID: 'a' }), stub({ ID: 'b', FAIL_BEFORE_TURN: '1' })]);
+    expect(errors[0]).toBeUndefined();
+    expect(errors[1]?.message).toContain('code 3');
     expect(readFileSync(log, 'utf-8')).toBe('aaa');
   });
 });
@@ -234,6 +234,107 @@ describe('comparing checkouts through the CLI', () => {
   });
 
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it('accounts for a removed suite even when the candidate has no benchmark directory', () => {
+    rmSync(join(project, 'benches'), { recursive: true });
+    const live = cli('--against', 'HEAD', '--json', '--fail-on-slower');
+    expect(live.status, live.stderr).toBe(2);
+    const { comparison } = JSON.parse(live.stdout);
+    expect(comparison).toMatchObject({
+      outcome: 'incomplete',
+      benches: [{ file: 'value.bench.ts', verdict: 'missing', reason: 'only in baseline' }],
+    });
+    const replay = cli('compare', '--last', '--json', '--fail-on-slower');
+    expect(replay.status, replay.stderr).toBe(2);
+    expect(JSON.parse(replay.stdout)).toEqual(comparison);
+  });
+
+  it('preserves a later reference block failure on replay', () => {
+    const file = join(project, 'benches', 'value.bench.ts');
+    writeFileSync(
+      file,
+      `import { bench } from '@pmndrs/labs';
+      import { existsSync, writeFileSync } from 'node:fs';
+      bench('move', function* () {
+        if (existsSync('ran')) throw new Error('broken reference');
+        writeFileSync('ran', '');
+        yield () => Array.from({ length: 100 }, (_, i) => i).join(',');
+      });`
+    );
+    git('add', '.');
+    git('commit', '-qm', 'broken reference');
+    writeFileSync(file, `import { bench } from '@pmndrs/labs'; bench('move', () => 1);`);
+    const live = cli('--against', 'HEAD', '--json', '--fail-on-slower');
+    expect(live.status, live.stderr).toBe(1);
+    const { comparison } = JSON.parse(live.stdout);
+    expect(comparison).toMatchObject({
+      outcome: 'failed',
+      benches: [{ verdict: 'failed', reason: expect.stringContaining('broken reference') }],
+    });
+    for (const args of [[], ['--fail-on-slower']]) {
+      const replay = cli('compare', '--last', '--json', ...args);
+      expect(replay.status, replay.stderr).toBe(1);
+      expect(JSON.parse(replay.stdout)).toEqual(comparison);
+    }
+  });
+
+  it('keeps both worker failures when the same file crashes on each side', () => {
+    const file = join(project, 'benches', 'broken.bench.ts');
+    writeFileSync(file, 'throw new Error("broken before");');
+    git('add', '.');
+    git('commit', '-qm', 'broken before');
+    writeFileSync(file, 'throw new Error("broken after");');
+    const live = cli('--against', 'HEAD', '--json');
+    expect(live.status, live.stderr).toBe(1);
+    const { comparison } = JSON.parse(live.stdout);
+    expect(comparison.outcome).toBe('failed');
+    expect(comparison.benches).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          file: 'broken.bench.ts',
+          verdict: 'failed',
+          reason: expect.stringMatching(/baseline.*broken before/),
+        }),
+        expect.objectContaining({
+          file: 'broken.bench.ts',
+          verdict: 'failed',
+          reason: expect.stringMatching(/candidate.*broken after/),
+        }),
+      ])
+    );
+    const replay = cli('compare', '--last', '--json');
+    expect(replay.status, replay.stderr).toBe(1);
+    expect(JSON.parse(replay.stdout)).toEqual(comparison);
+  });
+
+  it('compares bound values before setup or transport can erase them', { timeout: 40000 }, () => {
+    const file = join(project, 'benches', 'value.bench.ts');
+    const write = (size: number) =>
+      writeFileSync(
+        file,
+        `import { bench } from '@pmndrs/labs';
+      bench('traverse', function* ({ get }) {
+        const nodes = get('nodes');
+        const copy = Array.from(nodes);
+        nodes.clear();
+        yield () => copy.join(',');
+      }).args('nodes', [new Set(Array.from({ length: ${size} }, (_, i) => i))])
+        .args('seed', [1n]);`
+      );
+    write(15);
+    git('add', '.');
+    git('commit', '-qm', 'small set');
+    write(1500);
+    const live = cli('--against', 'HEAD', '--json', '--fail-on-slower');
+    expect(live.status, live.stderr).toBe(2);
+    const { comparison } = JSON.parse(live.stdout);
+    expect(comparison.benches).toMatchObject([
+      { verdict: 'skipped', reason: 'Benchmark arguments differ' },
+    ]);
+    const replay = cli('compare', '--last', '--json', '--fail-on-slower');
+    expect(replay.status, replay.stderr).toBe(2);
+    expect(JSON.parse(replay.stdout)).toEqual(comparison);
+  });
 
   it('checks the final state of later frame replays before judging speed', { timeout: 40000 }, () => {
     const file = join(project, 'benches', 'scene.bench.ts');
@@ -512,5 +613,23 @@ describe('comparing checkouts through the CLI', () => {
     expect(result.crashes).toHaveLength(1);
     expect(result.baseline).toBe(false);
     expect(getBaseline(join(project, '.labs'))).toBeUndefined();
+
+    const replay = cli('compare', 'partial', '--json', '--fail-on-slower');
+    expect(replay.status, replay.stderr).toBe(1);
+    expect(JSON.parse(replay.stdout)).toMatchObject({
+      outcome: 'failed',
+      failures: ['No baseline set'],
+      benches: [
+        {
+          file: 'broken.bench.ts',
+          verdict: 'failed',
+          reason: expect.stringContaining('broken import'),
+        },
+      ],
+    });
+    const terminal = cli('compare', 'partial');
+    expect(terminal.status, terminal.stderr).toBe(1);
+    expect(terminal.stdout).toContain('broken import');
+    expect(terminal.stdout).toContain('matched: 0');
   });
 });
