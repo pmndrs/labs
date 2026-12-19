@@ -1,5 +1,5 @@
 import { isLikelyOptimizedOut, samplingTiers, samplingWarning } from '../bench/diagnostics.ts';
-import { frameRate } from '../bench/format/frames.ts';
+import { frameRate, frameTime, longFrames } from '../bench/format/frames.ts';
 import * as histogramFmt from '../bench/format/histogram.ts';
 import { formatGcColumns } from '../bench/format/gc.ts';
 import { optimizationRows } from '../bench/format/optimization.ts';
@@ -257,30 +257,22 @@ function frameDetails(
   canvas: TerminalCanvas,
   y: number,
   profile: FrameProfile,
-  {
-    intervalMs,
-    workMs,
-    gpuMs,
-    longGaps,
-    longGapShare,
-    excessMsPerRun,
-  }: ReturnType<typeof summarizeFrames>,
+  summary: ReturnType<typeof summarizeFrames>,
   colors: boolean
 ) {
-  if (longGaps === null || longGapShare === null || excessMsPerRun === null) {
+  const long = longFrames(summary);
+  if (!long || summary.excessMsPerRun === null) {
     canvas.put(y, 0, 'Frame intervals unavailable', GRAY);
     return;
   }
+  const { intervalMs, workMs, gpuMs } = summary;
   timing(canvas, 0, y, 'avg', intervalMs.avg * 1e6);
   timing(canvas, 0, y + 1, 'p50', intervalMs.p50 * 1e6);
   timing(canvas, 18, y, 'p95', intervalMs.p95 * 1e6);
   timing(canvas, 18, y + 1, 'p99', intervalMs.p99 * 1e6);
 
-  const percent = longGapShare * 100;
-  const share = percent > 0 && percent < 0.01 ? '<0.01%' : Number(percent.toFixed(2)) + '%';
-  const long = `${longGaps} (${share})`;
-  const excess = excessMsPerRun === 0 ? '0.00 ms' : duration(excessMsPerRun * 1e6);
-  const stutter = 'stutter  ' + excess + (profile.traces.length > 1 ? '/run' : '');
+  const stutter =
+    'stutter  ' + frameTime(summary.excessMsPerRun) + (profile.traces.length > 1 ? '/run' : '');
   const inline = canvas.width >= 72;
   const x = inline ? canvas.width - 35 : 0;
   let bottom = y + 2;

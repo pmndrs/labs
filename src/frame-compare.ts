@@ -22,6 +22,31 @@ export interface FrameComparison {
   warnings: string[];
 }
 
+/** Explore other measurements only after the recorded comparison has passed the replay checks. */
+export function frameMetrics(primary: FrameComparison, options: Required<ClassifyOptions>) {
+  const metrics: FrameProfile['metric'][] = ['stutter', 'interval', 'work', 'gpu'];
+  const comparisons: FrameComparison[] = [];
+  for (const metric of metrics) {
+    if (metric === primary.baseline.metric) {
+      comparisons.push(primary);
+      continue;
+    }
+    const result = compareFrames(
+      primary.key,
+      { ...primary.baseline, metric },
+      { ...primary.candidate, metric },
+      options,
+      [],
+      primary.paired
+    );
+    if (result.kind === 'frames') {
+      result.warnings = [...new Set([...primary.warnings, ...result.warnings])];
+      comparisons.push(result);
+    }
+  }
+  return comparisons;
+}
+
 export function compareFrames(
   key: BenchKey,
   baseline: FrameProfile,

@@ -2,6 +2,7 @@ import type { FrameProfile } from '../frames.ts';
 import { summarizeFrames } from '../../frame-summary.ts';
 import type { FrameComparison } from '../../frame-compare.ts';
 import { formatDelta, formatP } from '../../utils/format.ts';
+import { formatNs } from '../../utils/units.ts';
 
 export function frameChange(bench: FrameComparison) {
   if (bench.baseline.metric !== 'stutter' && bench.change !== null) return formatDelta(bench.change);
@@ -24,33 +25,55 @@ export function framePeaks(
   return Array.from(bins);
 }
 
+export function frameSparklines(
+  profiles: FrameProfile[],
+  metric: 'intervalMs' | 'workMs' | 'gpuMs',
+  width: number
+) {
+  const traces = profiles.map((p) => framePeaks(p, metric, width));
+  const scale = Math.max(
+    ...traces.flat(),
+    metric === 'intervalMs' && profiles[0].loop !== 'uncapped'
+      ? 2000 / profiles[0].hz
+      : Number.EPSILON
+  );
+  return traces.map((values) => ({
+    bars: values.map((v) => '▁▂▃▄▅▆▇█'[Math.round((v / scale) * 7)]).join(''),
+    max: Math.max(...values),
+  }));
+}
+
 function graphs(profiles: FrameProfile[], width: number) {
   const lines: string[] = [];
   const metrics: ('intervalMs' | 'workMs' | 'gpuMs')[] = ['intervalMs', 'workMs'];
   if (profiles.every((p) => p.traces.every((t) => t.gpuMs))) metrics.push('gpuMs');
   for (const metric of metrics) {
     const label = { intervalMs: 'gap', workMs: 'work', gpuMs: 'GPU' }[metric];
-    const traces = profiles.map((p) => framePeaks(p, metric, width - 21));
-    const scale = Math.max(
-      ...traces.flat(),
-      metric === 'intervalMs' && profiles[0].loop !== 'uncapped'
-        ? 2000 / profiles[0].hz
-        : Number.EPSILON
-    );
-    for (const [i, values] of traces.entries()) {
-      const bars = values.map((v) => '▁▂▃▄▅▆▇█'[Math.round((v / scale) * 7)]).join('');
+    const rows = frameSparklines(profiles, metric, width - 21);
+    for (const [i, { bars, max }] of rows.entries()) {
       const side = profiles.length === 1 ? '' : i ? 'B ' : 'A ';
-      lines.push((side + label).padEnd(7) + bars + '  ' + Math.max(...values).toFixed(2) + ' ms');
+      lines.push((side + label).padEnd(7) + bars + '  ' + max.toFixed(2) + ' ms');
     }
   }
   return lines;
 }
 
 type Summary = ReturnType<typeof summarizeFrames>;
-export function frameRate(s: Summary) {
-  return 'stepsPerSecond' in s
-    ? (s.stepsPerSecond?.toFixed(1) ?? '—') + ' steps/s'
-    : (s.fps?.toFixed(2) ?? '—') + ' fps';
+export function frameRate(s: Summary, unit = true) {
+  const uncapped = 'stepsPerSecond' in s;
+  const rate = uncapped ? s.stepsPerSecond?.toFixed(1) : s.fps?.toFixed(2);
+  return (rate ?? '—') + (unit ? (uncapped ? ' steps/s' : ' fps') : '');
+}
+
+export function frameTime(ms: number) {
+  return ms === 0 ? '0.00 ms' : formatNs(ms * 1e6);
+}
+
+export function longFrames({ longGaps, longGapShare }: Summary) {
+  if (longGaps === null || longGapShare === null) return;
+  const percent = longGapShare * 100;
+  const share = percent > 0 && percent < 0.01 ? '<0.01%' : Number(percent.toFixed(2)) + '%';
+  return `${longGaps} (${share})`;
 }
 
 function summary(s: Summary) {

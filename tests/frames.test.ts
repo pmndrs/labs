@@ -1,8 +1,12 @@
+import { PassThrough } from 'node:stream';
+import type { ReadStream, WriteStream } from 'node:tty';
+import { stripVTControlCharacters } from 'node:util';
 import { describe, it, expect, expectTypeOf, vi } from 'vitest';
 import { bench, defineConfig, type FrameProfile } from '../src/index.ts';
 import { compare } from '../src/compare.ts';
 import { compareJson, comparisonExitCode, runJson } from '../src/cli/json.ts';
 import { renderCompareView } from '../src/cli/compare-view.ts';
+import { openCompareScreen } from '../src/cli/compare-screen.ts';
 import { renderRunView } from '../src/cli/run-view.ts';
 import { frameStats } from '../src/bench/frames.ts';
 import { type SavedResult, trimStats } from '../src/store.ts';
@@ -441,14 +445,140 @@ describe('frame replay', () => {
       differenceMs: expect.closeTo(52 - 1000 / 60),
     });
     expect(comparisonExitCode(comparison, config, b, true)).toBe(1);
-    const screen = renderCompareView(comparison, config, {
+    const view = renderCompareView(comparison, config, {
       columns: 100,
-      rows: 32,
+      rows: 12,
+      colors: false,
+      selected: 0,
+    });
+    const screen = view.lines.join('\n');
+    expect(screen).toMatch(/stutter +0\.00 ms +35\.33 ms +\+35\.33 ms +slower/);
+    expect(screen).toContain('8 pairs ✦ p 0.008');
+    expect(screen).toMatch(/^ +peak +fps +long frames/m);
+    expect(screen).toMatch(/baseline +[▁-▇]+ +16\.67 ms +60\.00 +0 \(0%\)/);
+    expect(screen).toMatch(/candidate +[▁-▇]+█ +52\.00 ms +[\d.]+ +8 \(0\.56%\)/);
+    expect(screen.match(/baseline +[▁-█]/g)).toHaveLength(1);
+    expect(view.maxDetailOffset).toBe(0);
+  });
+
+  it('cycles through verdicts for the selected frame benchmark without changing CI', async () => {
+    const a = recording('before');
+    const b = recording('after');
+    for (const data of [a, b]) {
+      profile(data).metric = 'gpu';
+      for (const trace of profile(data).traces) {
+        trace.gpuMs = Array(180).fill(data === a ? 1 : 2);
+        trace.workMs.fill(data === a ? 3 : 1.5);
+      }
+      const partial = profile(recording('partial'));
+      if (data === a) {
+        for (const trace of partial.traces) trace.gpuMs = Array(180).fill(1);
+      }
+      data.files[0].benchmarks[0].runs.push({
+        name: 'partial',
+        args: {},
+        stats: trimStats(frameStats(partial)),
+      });
+    }
+    const result = compare(a, b, config);
+    const original = compareJson(result, config);
+    const input = Object.assign(new PassThrough(), { isRaw: false, setRawMode: vi.fn() });
+    const output = Object.assign(new PassThrough(), { columns: 90, rows: 18 });
+    let screen = '';
+    output.on('data', (chunk) => {
+      screen = stripVTControlCharacters(String(chunk));
+    });
+    const closed = openCompareScreen(
+      result,
+      config,
+      input as unknown as ReadStream,
+      output as unknown as WriteStream
+    );
+    try {
+      expect(screen).toContain('↑↓ bench   ←→ metric');
+      expect(screen).toMatch(/GPU +1\.00 ms +2\.00 ms +\+100\.0% +slower/);
+      input.write('\x1b[C');
+      expect(screen).toMatch(/flight +stutter +0\.00 ms +0\.00 ms +0\.00 ms +neutral/);
+      expect(screen).toContain('8 pairs ✦ p 1.000');
+      input.write('\x1b[C');
+      expect(screen).toContain('avg frame time');
+      input.write('\x1b[C');
+      expect(screen).toMatch(/CPU +3\.00 ms +1\.50 ms +-50\.0% +faster/);
+      expect(screen).toContain('flight ✦ CPU mean of medians');
+      expect(screen).toContain('1 faster');
+      expect(screen).toContain('8 pairs ✦ p 0.008');
+      input.write('\x1b[C');
+      expect(screen).toContain('flight ✦ GPU mean of medians');
+      input.write('\x1b[D');
+      output.emit('resize');
+      expect(screen).toContain('flight ✦ CPU mean of medians');
+      input.write('\x1b[B');
+      expect(screen).toContain('partial ✦ stutter per run');
+      input.write('\x1b[D');
+      expect(screen).toContain('partial ✦ CPU mean of medians');
+      input.write('\x1b[A');
+      expect(screen).toContain('flight ✦ CPU mean of medians');
+    } finally {
+      input.write('q');
+      await closed;
+    }
+    expect(compareJson(result, config)).toEqual(original);
+    expect(comparisonExitCode(result, config, b, true)).toBe(1);
+  });
+
+  it('shows the selected timing and warnings even on narrow terminals', () => {
+    const a = recording('before');
+    const b = recording('after', true);
+    for (const run of [a, b]) {
+      profile(run).metric = 'gpu';
+      for (const trace of profile(run).traces) trace.gpuMs = Array(180).fill(2);
+    }
+    const result = compare(a, b, config);
+    const bench = result.benches[0];
+    if (bench.kind !== 'frames') throw new Error('expected a frame comparison');
+    bench.warnings.push('candidate ✦ GPU timings shifted during sampling', 'CPU calibration varied');
+    for (const [columns, rows] of [
+      [80, 16],
+      [40, 24],
+    ]) {
+      const view = renderCompareView(result, config, { columns, rows, colors: false, selected: 0 });
+      const screen = view.lines.join('\n');
+      expect(screen).toContain('⚠ candidate ✦ GPU timings');
+      expect(screen).toMatch(/^ +p99/m);
+      expect(screen).toContain('GPU mean of medians');
+      expect(screen).toMatch(/candidate +█+ +2\.00 ms/);
+      expect(screen).toContain('8 (0.56%)');
+      expect(screen).not.toMatch(/CPU avg|GPU avg|p50|p95/);
+      expect(screen).not.toContain('…');
+      expect(screen).not.toContain('\x1b');
+      expect(view.maxDetailOffset).toBe(0);
+    }
+  });
+
+  it('shows sub-millisecond CPU comparisons and uncapped throughput without a target line', () => {
+    const before = recording('before');
+    const after = recording('after');
+    for (const data of [before, after]) {
+      const frames = profile(data);
+      frames.loop = 'uncapped';
+      frames.metric = 'work';
+      for (const trace of frames.traces) {
+        delete trace.pair;
+        trace.workMs.fill(data === before ? 0.002 : 0.003);
+        trace.intervalMs.fill(0.004);
+      }
+    }
+    const screen = renderCompareView(compare(before, after, config), config, {
+      columns: 98,
+      rows: 24,
       colors: false,
       selected: 0,
     }).lines.join('\n');
-    expect(screen).toContain('randomized pairs');
-    expect(screen).toContain('52.00 ms');
+    expect(screen).toMatch(/CPU +2\.00 µs +3\.00 µs +\+50\.0%/);
+    expect(screen).toContain('8 + 8 independent runs');
+    expect(screen).toMatch(/^ +p99 +steps\/s +long frames/m);
+    expect(screen.match(/250000\.0/g)).toHaveLength(2);
+    expect(screen).not.toMatch(/GPU|fps|┼/);
   });
 
   it.each(['work', 'gpu'] as const)('labels the mean of replay medians for %s', (metric) => {
@@ -469,7 +599,9 @@ describe('frame replay', () => {
       colors: false,
       selected: 0,
     }).lines.join('\n');
-    expect(screen).toContain((metric === 'gpu' ? 'GPU' : 'work') + ' mean of medians 1.00 → 2.00 ms');
+    const label = metric === 'gpu' ? 'GPU' : 'CPU';
+    expect(screen).toContain(label + ' mean of medians');
+    expect(screen).toMatch(new RegExp(label + ' +1\\.00 ms +2\\.00 ms +\\+100\\.0%'));
   });
 
   it('reports a slow replay alongside a valid comparison', () => {
