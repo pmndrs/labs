@@ -301,7 +301,7 @@ export class B {
 export class FrameTrial<Input> extends B {
   override _frames: FrameOptions<Input> = {};
 
-  /** Target a live callback rate or run synchronously without pacing. */
+  /** Target a live callback rate or measure uncapped throughput through the last completion. */
   hz(rate: number | 'uncapped'): this {
     this._frames.hz = rate;
     return this;

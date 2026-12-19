@@ -251,6 +251,72 @@ describe('frame replay', () => {
     expect(row.problem).not.toBe('cadence');
   });
 
+  it('counts completed GPU frames even without timer queries and drains warmup separately', async () => {
+    let ms = 0,
+      gpuEnd = 0,
+      pending = 0,
+      peak = 0;
+    const gl = {
+      drawingBufferWidth: 100,
+      drawingBufferHeight: 100,
+      getExtension: () => null,
+      getParameter: () => 'test',
+      ALREADY_SIGNALED: 1,
+      isContextLost: () => false,
+      flush() {},
+      fenceSync() {
+        peak = Math.max(peak, ++pending);
+        gpuEnd = Math.max(ms, gpuEnd) + 8;
+        return { end: gpuEnd };
+      },
+      clientWaitSync({ end }: { end: number }) {
+        ms = Math.max(ms, end);
+        return 1;
+      },
+      deleteSync() {
+        pending--;
+      },
+    } as unknown as WebGL2RenderingContext;
+    const trial = bench
+      .frames('render', function* () {
+        yield {
+          gl,
+          step({ frame }) {
+            ms += 4;
+            return { drawCalls: frame };
+          },
+        };
+        expect(pending).toBe(0);
+      })
+      .hz('uncapped')
+      .warmup(2)
+      .frames(3)
+      .gc(false);
+    const { stats } = (await trial.run(true, { now: () => ms * 1e6 })).runs[0];
+    expect(peak).toBe(2);
+    expect(stats!.frames).toMatchObject({
+      metric: 'interval',
+      maxInFlight: 2,
+      traces: [
+        {
+          elapsedMs: 28,
+          intervalMs: [12, 8, 8],
+          workMs: [4, 4, 4],
+          drawCalls: [2, 3, 4],
+        },
+      ],
+    });
+    expect(stats!.frames!.traces[0].gpuMs).toBeUndefined();
+    const current = recording('current');
+    current.files[0].benchmarks[0].runs[0].stats = trimStats(stats!);
+    const legacy = structuredClone(current);
+    delete profile(legacy).maxInFlight;
+    expect(compare(legacy, current, config).benches[0]).toMatchObject({
+      kind: 'skipped',
+      reason: expect.stringContaining('maxInFlight'),
+    });
+  });
+
   it('uses the calibrated clock and flags shifts without batching the replay', async () => {
     let ns = 0;
     const trial = bench

@@ -82,8 +82,34 @@ export async function calibrateFrameRate(browser: boolean, target?: number) {
   return second;
 }
 
+/** Register the fence at submission. Only wait for space when the queue is full. */
+export async function runGpuFrames(
+  count: number,
+  limit: number,
+  submit: () => Promise<void>,
+  completed?: () => void
+) {
+  const pending: Promise<void>[] = [];
+  let failure: { error: unknown } | undefined;
+  try {
+    for (let i = 0; i < count; i++) {
+      if (pending.length === limit) await pending.shift();
+      if (failure) break;
+      pending.push(
+        submit().then(completed, (error) => {
+          failure ??= { error };
+        })
+      );
+    }
+  } finally {
+    // Drain outstanding work before teardown, including when a later step throws.
+    await Promise.all(pending);
+  }
+  if (failure) throw failure.error;
+}
+
 /**
- * Accumulate host time in fixed periods. A late callback presents at most one frame.
+ * Accumulate host time in fixed periods. A late callback runs at most one step.
  * Missed slots stay in the measured gap and never advance the input sequence.
  */
 export function runFrameLoop(profile: FrameProfile, idleHz: number | undefined, tick: () => boolean) {

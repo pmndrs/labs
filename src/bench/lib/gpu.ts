@@ -279,6 +279,7 @@ export function recordPass<Input, Result>(
         Math.max(0, index)
       );
     },
+    completion: () => device.queue.onSubmittedWorkDone(),
     read: () =>
       buffer.read((stamps) => Array.from({ length: count }, (_, i) => elapsedNs(stamps, i))),
     dispose: () => buffer.dispose(),
@@ -319,6 +320,33 @@ export async function probeGpuRate(device: GPUDevice): Promise<number> {
   await pass.finish();
   buffer.destroy();
   return 1 / settled[settled.length >> 1];
+}
+
+/** Fence completion works even when the browser does not expose timer queries. */
+export async function webglCompletion(gl: WebGL2RenderingContext) {
+  const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+  if (!sync) throw new Error('Could not create a WebGL frame fence');
+  const { port1, port2 } = new MessageChannel();
+  try {
+    gl.flush();
+    const deadline = now() + 10e9;
+    // WebGL needs a new task to observe progress. Nested timers would cap fast frames.
+    while (now() < deadline) {
+      await new Promise<void>((resolve) => {
+        port1.onmessage = () => resolve();
+        port2.postMessage(null);
+      });
+      const status = gl.clientWaitSync(sync, 0, 0);
+      if (status === gl.ALREADY_SIGNALED || status === gl.CONDITION_SATISFIED) return;
+      if (status !== gl.TIMEOUT_EXPIRED || gl.isContextLost())
+        throw new Error('WebGL frame fence failed');
+    }
+    throw new Error('WebGL frame did not finish in 10 seconds');
+  } finally {
+    port1.close();
+    port2.close();
+    gl.deleteSync(sync);
+  }
 }
 
 /** Read GPU timestamps only after the last frame so the render queue stays asynchronous. */
