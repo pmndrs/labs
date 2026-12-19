@@ -438,7 +438,9 @@ describe('comparing memory', () => {
     const result = compare(baseline, candidate, CONFIG);
     const screen = view(result);
     expect(screen.match(/timings shifted during sampling/g)).toHaveLength(1);
-    expect(screen).toMatch(/■ unit.*\n\s*⚠ both runs ✦ timings shifted during sampling/);
+    expect(screen).toMatch(
+      /■ unit.*\n +⚠ both runs ✦ timings shifted during sampling *\n *\n +median/
+    );
     expect(screen).toContain('gc/iter');
     expect(screen).toContain('0 ns');
     expect(screen).not.toContain('none observed');

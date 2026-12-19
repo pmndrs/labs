@@ -329,7 +329,7 @@ function detailLines(
     canvas.put(y++, 0, line, YELLOW);
   }
   if (bench.kind === 'eligible') {
-    y = measurements(canvas, bench, Math.max(2, y));
+    y = measurements(canvas, bench, y + 1);
     canvas.put(y, 0, '─'.repeat(width), DARK_GRAY);
     y++;
     if (width >= 71) {

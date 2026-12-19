@@ -268,16 +268,17 @@ function details(entry: RunEntry | undefined, width: number, state: TerminalView
     canvas.put(inlineTier ? 0 : y++, 0, tier, warn ? YELLOW : CYAN, width, true);
   }
   const advice = entry.advice ? ` ✦ ${entry.advice}` : '';
-  if (textWidth(entry.message + advice) <= width) {
-    canvas.put(y, 0, entry.message, entry.color);
-    canvas.put(y++, textWidth(entry.message), advice, GRAY);
-  } else {
+  if (textWidth(entry.message + advice) > width) {
     for (const message of entry.message.split(' ✦ ')) {
       for (const line of wrapText(message, width)) canvas.put(y++, 0, line, entry.color);
     }
     for (const line of wrapText(advice.trim(), width)) canvas.put(y++, 0, line, GRAY);
+  } else if (entry.message || advice) {
+    canvas.put(y, 0, entry.message, entry.color);
+    canvas.put(y++, textWidth(entry.message), advice, GRAY);
   }
   if (!stats) return canvas.lines(colors);
+  y++;
   const range = (
     value: { min: number; max: number } | undefined,
     format: (value: number) => string

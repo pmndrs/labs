@@ -82,7 +82,7 @@ describe('run report', () => {
 
     stats.timingShift = true;
     const text = render(result).lines.join('\n');
-    expect(text).toMatch(/⚠  cpu  create entities *\n +timings shifted during sampling/);
+    expect(text).toMatch(/⚠  cpu  create entities *\n +timings shifted during sampling *\n *\n +avg/);
     expect(text).not.toMatch(/observed|steady state/);
   });
 
@@ -317,7 +317,7 @@ describe('run report', () => {
     stats.timingShift = true;
     const text = render(result, 40, 0, 40).lines.join('\n');
     expect(text).toMatch(
-      /Maglev *\n +TurboFan not reached before sampling *\n +timings shifted during sampling/
+      /Maglev *\n +TurboFan not reached before sampling *\n +timings shifted during sampling *\n *\n +avg/
     );
     const bench = runJson(result, defineConfig({ benchDir: '.' }), true).benches[0];
     expect(bench.message).toBe(
