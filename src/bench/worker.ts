@@ -21,7 +21,15 @@ import { _print } from './lib/runtime.ts';
 import { replayMismatch } from './frames.ts';
 import { blockJobs, runTrialAt, type B } from './main.ts';
 import type { ProgressEvent } from '../cli/progress.ts';
-import type { BlockJob, BlockPlan, GcStats, Run, Stats, Trial } from './types.ts';
+import {
+  caseId,
+  type BlockJob,
+  type BlockPlan,
+  type GcStats,
+  type Run,
+  type Stats,
+  type Trial,
+} from './types.ts';
 import { markNodeDeopts, readNodeDeopts } from './node-deopts.ts';
 import { readNodeInspection } from './node-inspect.ts';
 import { mergeGc } from './lib/gc.ts';
@@ -471,7 +479,7 @@ function makeBlockExecutor(
       trial: undefined as Trial | undefined,
       plans: [] as BlockPlan[],
       cases: job.names.map((name, only) => {
-        const key = job.frames ? JSON.stringify([job.group, name || 'anonymous']) : '';
+        const key = job.frames ? caseId(job.group, name) : '';
         if (key && seen.has(key)) throw new Error('Duplicate frame case ' + key);
         if (key) seen.add(key);
         return { only, key, parts: [] as CaseBlock[] };

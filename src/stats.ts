@@ -332,12 +332,11 @@ export function changeVerdict(
   change: number,
   p: number,
   { alpha, minDelta }: Required<ClassifyOptions>,
-  resolution?: number
+  supportsNeutral: boolean
 ): Verdict {
   const material = change !== 0 && Math.abs(change) >= minDelta;
   if (material && p <= alpha) return change > 0 ? 'slower' : 'faster';
-  const uncertain = resolution === undefined ? material : resolution > minDelta;
-  return uncertain ? 'inconclusive' : 'neutral';
+  return supportsNeutral ? 'neutral' : 'inconclusive';
 }
 
 /** Use every block for the rank test, relative change and confidence interval. */
@@ -381,17 +380,24 @@ export function classify(
   // Cliff's delta counts wins minus losses over the same pairs. Ties add half a win to U.
   const d = (2 * U - n * m) / (n * m);
   const resolution = Math.max(comparisonResolution(baseline), comparisonResolution(candidate));
-  const verdict = changeVerdict(hl, p, { alpha, minDelta }, resolution);
+  const verdict = changeVerdict(hl, p, { alpha, minDelta }, resolution <= minDelta);
   return { verdict, p, d, hl, ciLow, ciHigh, comparisonResolution: resolution };
 }
 
 /** A randomized pair can swap labels. Independent runs exchange labels across the entire pool. */
-export function permutationTest(a: number[], b: number[], paired: boolean) {
+export function permutationTest(
+  a: number[],
+  b: number[],
+  paired: boolean,
+  tail: 'both' | 'lower' | 'upper' = 'both'
+) {
   if (paired && a.length !== b.length) throw new Error('Expected one value per side in each pair');
   const values = paired ? a.map((v, i) => b[i] - v) : [...a, ...b];
   const total = sum(values);
-  const distance = (selected: number) =>
-    Math.abs((total - selected) / b.length - selected / a.length);
+  const distance = (selected: number) => {
+    const delta = (total - selected) / b.length - selected / a.length;
+    return tail === 'both' ? Math.abs(delta) : tail === 'lower' ? -delta : delta;
+  };
   const observed = distance(paired ? 0 : sum(a));
   const extreme = (selected: number) => distance(selected) >= observed - 1e-12;
   let hits = 0;
@@ -402,7 +408,7 @@ export function permutationTest(a: number[], b: number[], paired: boolean) {
     for (let i = 1; i <= Math.min(a.length, b.length); i++)
       assignments *= (values.length - i + 1) / i;
   }
-  const minimum = (a.length === b.length ? 2 : 1) / Math.round(assignments);
+  const minimum = (tail === 'both' && a.length === b.length ? 2 : 1) / Math.round(assignments);
   if (assignments <= 65536) {
     function visit(i: number, left: number, selected: number) {
       if (left === 0 || i === values.length) {
@@ -436,5 +442,22 @@ export function permutationTest(a: number[], b: number[], paired: boolean) {
     }
     if (extreme(selected)) hits++;
   }
-  return { p: (hits + 1) / 65536, minimum, exact: false };
+  return { p: (hits + 1) / 65536, minimum: Math.max(minimum, 1 / 65536), exact: false };
+}
+
+/** Both one-sided tests must exclude their boundary to establish equivalence. */
+export function permutationEquivalence(a: number[], b: number[], paired: boolean, margin: number) {
+  const aboveLower = permutationTest(
+    a,
+    b.map((v) => v + margin),
+    paired,
+    'upper'
+  );
+  const belowUpper = permutationTest(
+    a,
+    b.map((v) => v - margin),
+    paired,
+    'lower'
+  );
+  return Math.max(aboveLower.p, belowUpper.p);
 }

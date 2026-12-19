@@ -30,7 +30,7 @@ Options
   -l, --last                    Replay the last compared pair, compare only
       --no-save                 Run without saving
       --json                    Print judged results as JSON
-      --fail-on-slower          Exit 1 when a compared bench is slower
+      --fail-on-slower          Exit 1 on a slowdown, 2 on an incomplete comparison
       --bytecode                List the bytecode of each bench and what it calls, inspect only
       --object-layouts          Record constructor and property names for object shapes, inspect only
   -h, --help                    Show this help`;

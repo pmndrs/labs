@@ -1,5 +1,5 @@
 import { isCancel, select } from '@clack/prompts';
-import { compare } from '../../compare.ts';
+import { compare, comparisonExitCode } from '../../compare.ts';
 import {
   getBaseline,
   getLastComparison,
@@ -11,7 +11,7 @@ import {
 } from '../../store.ts';
 import { CYAN, DIM, RESET } from '../../utils/ansi.ts';
 import { showCompareReport } from '../compare-screen.ts';
-import { compareJson, comparisonExitCode } from '../json.ts';
+import { compareJson } from '../json.ts';
 import { isInteractiveTerminal } from '../screen.ts';
 import type { CLIContext } from '../types.ts';
 import { dateHint, error, gitHint } from '../utils.ts';
@@ -92,9 +92,9 @@ export async function runCompareCommand(ctx: CLIContext, args: string[]): Promis
     const candidate = loadResult(ctx.labsDir, candidateName);
     const result = compare(baseline, candidate, ctx.config);
     setLastComparison(ctx.labsDir, compareBaselineName, candidateName);
-    const code = comparisonExitCode(result, ctx.config, candidate, args.includes('--fail-on-slower'));
+    const code = comparisonExitCode(result, args.includes('--fail-on-slower'));
     if (code) process.exitCode = code;
-    if (json) process.stdout.write(JSON.stringify(compareJson(result, ctx.config), null, 2) + '\n');
+    if (json) process.stdout.write(JSON.stringify(compareJson(result), null, 2) + '\n');
     else await showCompareReport(result, ctx.config);
   } catch (e: any) {
     error(e.message);

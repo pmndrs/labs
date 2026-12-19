@@ -115,7 +115,7 @@ describe('comparing blocked results', () => {
       expect(bench.verdict).toBe('inconclusive');
     }
     expect(comparisonSummary(result)).toBe('1 inconclusive');
-    expect(compareJson(result, CONFIG).benches[0].verdict).toBe('inconclusive');
+    expect(compareJson(result).benches[0].verdict).toBe('inconclusive');
   });
 
   it('flags real shifts that block replication does support', () => {
@@ -162,7 +162,7 @@ describe('comparing blocked results', () => {
       syntheticResult('b', Array(8).fill(225)),
       CONFIG
     );
-    expect(compareJson(result, CONFIG).benches[0]).toMatchObject({
+    expect(compareJson(result).benches[0]).toMatchObject({
       verdict: 'slower',
       change: expect.closeTo(0.6875),
     });

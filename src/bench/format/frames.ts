@@ -170,7 +170,8 @@ export function frameComparisonReport(bench: FrameComparison, width: number) {
       ' ✦ ' +
       (bench.exact ? 'exact' : 'sampled') +
       ' p ' +
-      formatP(bench.p),
+      formatP(bench.p) +
+      (bench.equivalenceP === undefined ? '' : ' ✦ equivalence p ' + formatP(bench.equivalenceP)),
     ...table(before, after, width),
     '─'.repeat(width),
     'A baseline ✦ B candidate ✦ peaks over ' + a.frames + ' frames',

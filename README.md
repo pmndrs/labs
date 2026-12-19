@@ -101,13 +101,15 @@ bench --against main
 bench --against ../wt-a --candidate ../wt-b
 ```
 
+Labs matches cases by path under `benchDir`, group and expanded name. Arguments and measurement settings must agree. A missing or ambiguous match gets no speed verdict.
+
 <img src="docs/images/compare.png" width="760" alt="Labs comparison showing a 51.7% drop in time per pose copy, with both timing distributions and a 95% confidence interval" />
 
 <details>
 <summary>How to read the results</summary>
 
 - **baseline p50** and **candidate p50** show the median time across fresh runs. **change** compares every candidate run with every baseline run. Negative means faster, positive means slower.
-- **faster** and **slower** require a statistically significant change of at least 5% by default. **neutral** means no clear change was found. **inconclusive** means the run could have missed a change of that size.
+- **faster** and **slower** require a statistically significant change of at least 5% by default. **neutral** means the comparison could resolve a change of interest and found none. **inconclusive** means the measurements leave room for a meaningful change.
 - **sample times** shows both distributions on the same scale. Cyan is the baseline and magenta is the candidate. Further left means faster.
 - **p99** shows the 99th percentile time. **gc/iter** and **gc max** show GC time per iteration and the longest observed collection. **heap/iter** estimates bytes allocated per iteration.
 - **consistency** plots the median for each fresh run, with baseline above candidate. Larger dots show overlapping runs.
@@ -235,7 +237,7 @@ Results show FPS, frame time percentiles, long frames, and stutter. The graph ov
 Labs defaults to eight fresh processes per version, a significance cutoff of `p ≤ 0.05`, and a minimum change of 5%.
 
 - **Microbenchmarks** use a two-sided Mann–Whitney U test on process medians. The Hodges–Lehmann estimator gives the relative change.
-- **Frames** use a two-sided permutation test on the difference in means across replays. `--against` runs matching cases back to back in random order. For stutter, Labs measures change relative to one frame period.
+- **Frames** use a two-sided permutation test on the difference in means across replays. `--against` runs matching cases back to back in random order. For stutter, Labs measures change relative to one frame period. A neutral verdict requires evidence that the change fits within the threshold.
 
 [Full statistical method](docs/statistical-model.md)
 
@@ -332,13 +334,15 @@ pnpm --silent bench --json > run.json
 pnpm --silent bench compare before after --json --fail-on-slower > comparison.json
 ```
 
-| Exit code | Default comparison                        | With slowdown checks in CI                                                 |
-| --------- | ----------------------------------------- | -------------------------------------------------------------------------- |
-| 0         | Comparison completed successfully.        | All checks passed.                                                         |
-| 1         | A benchmark failed or its output changed. | A failure, changed output, or slowdown.                                    |
-| 2         | —                                         | A comparison was skipped or inconclusive, or CPU calibration was unstable. |
+The comparison `outcome` is `failed`, `slower`, `incomplete` or `passed`, in that order of precedence. Individual verdicts stay visible even when calibration is unstable.
 
-If both 1 and 2 apply, Labs returns 1.
+| Exit code | Default comparison                        | With slowdown checks in CI              |
+| --------- | ----------------------------------------- | --------------------------------------- |
+| 0         | No benchmark failed or changed output.    | All comparisons passed.                 |
+| 1         | A benchmark failed or its output changed. | A failure, changed output, or slowdown. |
+| 2         | —                                         | The comparison was incomplete.          |
+
+A comparison is incomplete if it cannot run, a case is missing, skipped or inconclusive, or CPU calibration is unstable. Exit 1 takes precedence.
 
 ### Benchmarks
 

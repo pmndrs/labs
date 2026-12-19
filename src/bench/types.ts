@@ -302,6 +302,11 @@ export interface Context {
   noop: { fn?: Stats; fn_gc?: Stats };
 }
 
+/** A worker already runs inside one file. Saved comparisons include its path under benchDir. */
+export function caseId(group: string | undefined, name: string, file?: string) {
+  return JSON.stringify([file, group ?? '', name || 'anonymous']);
+}
+
 export interface BlockJob {
   index: number;
   name: string;

@@ -3,7 +3,14 @@ import { frameCalibrationWarning } from './bench/diagnostics.ts';
 import type { FrameProfile } from './bench/frames.ts';
 import type { BenchKey, SkippedBench } from './compare.ts';
 import { frameObservations } from './frame-summary.ts';
-import { changeVerdict, mean, permutationTest, type ClassifyOptions, type Verdict } from './stats.ts';
+import {
+  changeVerdict,
+  mean,
+  permutationEquivalence,
+  permutationTest,
+  type ClassifyOptions,
+  type Verdict,
+} from './stats.ts';
 
 export interface FrameComparison {
   kind: 'frames';
@@ -17,6 +24,8 @@ export interface FrameComparison {
   paired: boolean;
   exact: boolean;
   p: number;
+  marginMs: number;
+  equivalenceP?: number;
   verdict: Verdict;
   calibration: ReturnType<typeof frameCalibration>;
   warnings: string[];
@@ -79,12 +88,23 @@ export function compareFrames(
   const differenceMs = candidateMs - baselineMs;
   const change = baselineMs ? differenceMs / baselineMs : null;
   const { p, minimum, exact } = permutationTest(a, b, paired);
-  const threshold = options.minDelta * (metric === 'stutter' ? 1000 / baseline.hz : baselineMs);
+  const marginMs = options.minDelta * (metric === 'stutter' ? 1000 / baseline.hz : baselineMs);
   const insufficient = minimum > options.alpha || Math.min(a.length, b.length) < 2;
-  if (insufficient) warnings.push('too few replays for the requested significance level');
+  const equivalenceP =
+    !insufficient && Math.abs(differenceMs) < marginMs
+      ? permutationEquivalence(a, b, paired, marginMs)
+      : undefined;
   const verdict = insufficient
     ? 'inconclusive'
-    : changeVerdict(differenceMs, p, { alpha: options.alpha, minDelta: threshold });
+    : changeVerdict(
+        differenceMs,
+        p,
+        { alpha: options.alpha, minDelta: marginMs },
+        equivalenceP !== undefined && equivalenceP <= options.alpha
+      );
+  if (insufficient) warnings.push('too few replays for the requested significance level');
+  else if (equivalenceP !== undefined && verdict === 'inconclusive')
+    warnings.push('too much variation to rule out a meaningful change');
   return {
     kind: 'frames',
     key,
@@ -97,6 +117,8 @@ export function compareFrames(
     paired,
     exact,
     p,
+    marginMs,
+    equivalenceP,
     verdict,
     calibration,
     warnings,

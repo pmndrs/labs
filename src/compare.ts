@@ -2,7 +2,7 @@ import { frameComparisonReport } from './bench/format/frames.ts';
 import { compareFrames, type FrameComparison } from './frame-compare.ts';
 import { frameArgs, replayMismatch, type FrameProfile } from './bench/frames.ts';
 import { samplingWarnings } from './bench/diagnostics.ts';
-import { snapshotsDiffer } from './bench/lib/snapshot.ts';
+import { serialize, snapshotsDiffer } from './bench/lib/snapshot.ts';
 import {
   formatGcCost,
   formatGcEvents,
@@ -10,7 +10,7 @@ import {
   gcLabel,
   observedGcCost,
 } from './bench/format/gc.ts';
-import { type GcStats, type Snapshot, isAssertionError } from './bench/types.ts';
+import { caseId, type GcStats, type Snapshot, isAssertionError } from './bench/types.ts';
 import type { LabsConfig } from './config.ts';
 import { renderDistributions } from './histogram.ts';
 import { type ClassifyOptions, type Verdict, classify, median, type TimeEstimate } from './stats.ts';
@@ -52,24 +52,27 @@ export const checkHardwareMatch: EnvironmentCheck = (baseline, candidate) => {
 
 type EnvironmentWarning = (baseline: SavedResult, candidate: SavedResult) => string[];
 
-export const warnClockDrift: EnvironmentWarning = (baseline, candidate) => {
+function assessClock(baseline: SavedResult, candidate: SavedResult, paired: boolean) {
+  let stable = true;
   const warnings: string[] = [];
   const bFreqs = baseline.environment?.freqs ?? [];
   const cFreqs = candidate.environment?.freqs ?? [];
 
   // The two sides of an interleaved run drift together, so only the drift
   // between their paired blocks counts. Other runs are judged on their own.
-  if (arePaired(baseline, candidate)) {
+  if (paired) {
     const drift = pairedFreqDrift(bFreqs, cFreqs);
-    if (drift > CPU_DRIFT_LIMIT)
+    stable = drift <= CPU_DRIFT_LIMIT;
+    if (!stable)
       warnings.push(`CPU calibration drifted ${(drift * 100).toFixed(1)}% between paired blocks`);
   } else {
     for (const [side, freqs] of [
       ['baseline', bFreqs],
       ['candidate', cFreqs],
     ] as const) {
-      const { stable, cpuSpeedVaried } = cpuCalibration(freqs);
-      if (!stable)
+      const { stable: steady, cpuSpeedVaried } = cpuCalibration(freqs);
+      stable &&= steady;
+      if (!steady)
         warnings.push(
           `${side} CPU calibration drifted ${(cpuSpeedVaried * 100).toFixed(1)}% during its run`
         );
@@ -89,12 +92,13 @@ export const warnClockDrift: EnvironmentWarning = (baseline, candidate) => {
   if (bFreq > 0 && cFreq > 0) {
     const diff = Math.abs(bFreq - cFreq) / ((bFreq + cFreq) / 2);
     if (diff > CPU_DRIFT_LIMIT) {
+      stable = false;
       warnings.push(`CPU calibration differs by ${(diff * 100).toFixed(1)}% between runs`);
     }
   }
 
-  return warnings;
-};
+  return { stable, warnings };
+}
 
 export const warnFreshRunCountMismatch: EnvironmentWarning = (baseline, candidate) => {
   const b = baseline.blocks ?? 1;
@@ -105,8 +109,6 @@ export const warnFreshRunCountMismatch: EnvironmentWarning = (baseline, candidat
       `eligibility uses the actual counts and configured significance level`,
   ];
 };
-
-export const ENVIRONMENT_WARNINGS: EnvironmentWarning[] = [warnClockDrift, warnFreshRunCountMismatch];
 
 /** All environment checks in order. Any failure blocks the entire comparison. */
 export const ENVIRONMENT_CHECKS: EnvironmentCheck[] = [checkHardwareMatch];
@@ -178,6 +180,7 @@ export type BenchResult =
   FrameComparison | EligibleBench | SkippedBench | MissingBench | ChangedBench | FailedBench;
 
 export interface CompareResult {
+  outcome: 'failed' | 'slower' | 'incomplete' | 'passed';
   baselineName: string;
   candidateName: string;
   baselineGit?: GitInfo;
@@ -208,6 +211,7 @@ function trialRuns(trial: ComparableTrial): Array<IndexEntry & { name: string }>
     samples: Array.isArray(stats?.samples) ? stats.samples : [],
     p99: typeof stats?.p99 === 'number' ? stats.p99 : 0,
     batch: stats?.plan?.batch,
+    args: stats?.frames ? undefined : serialize(args ?? {}),
     frames:
       stats?.frames && !stats.frames.args && args
         ? { ...stats.frames, args: frameArgs(args) }
@@ -250,6 +254,7 @@ function errorMessage(error: unknown): string {
 // ─── Index helpers ───────────────────────────────────────────────────────────
 
 interface IndexEntry {
+  args?: string;
   frames?: FrameProfile;
   p99: number;
   samples: number[];
@@ -305,33 +310,29 @@ function typicalTime(entry: IndexEntry): number {
   return entry.samples.length ? median(entry.samples) : 0;
 }
 
-function buildIndex(result: SavedResult): Map<string, IndexEntry> {
-  const map = new Map<string, IndexEntry>();
-  for (const f of result.files) {
-    for (const trial of f.benchmarks) {
+interface IndexedCase extends IndexEntry {
+  key: BenchKey;
+  duplicate?: boolean;
+}
+
+function buildIndex(result: SavedResult) {
+  const cases = new Map<string, IndexedCase>();
+  for (const { file, benchmarks } of result.files) {
+    for (const trial of benchmarks) {
       for (const run of trialRuns(trial)) {
-        const key = `${f.file}\0${trial.groupName ?? ''}\0${run.name}`;
-        map.set(key, run);
+        const id = caseId(trial.groupName, run.name, file);
+        const previous = cases.get(id);
+        if (previous) {
+          previous.duplicate = true;
+          previous.error ??= run.error;
+        } else {
+          const key = { file, group: trial.groupName ?? trial.alias, name: run.name };
+          cases.set(id, { key, ...run });
+        }
       }
     }
   }
-  return map;
-}
-
-function trialKey(
-  file: string,
-  trial: SavedResult['files'][number]['benchmarks'][number],
-  runName: string
-): string {
-  return `${file}\0${trial.groupName ?? ''}\0${runName}`;
-}
-
-function benchKey(
-  file: string,
-  trial: SavedResult['files'][number]['benchmarks'][number],
-  runName: string
-): BenchKey {
-  return { file, group: trial.groupName ?? trial.alias, name: runName };
+  return cases;
 }
 
 /** Report when adjusting for calibration changes the verdict on observed times. */
@@ -371,242 +372,183 @@ function calibrationSensitive(
 
 // ─── Core comparison ─────────────────────────────────────────────────────────
 
+function compareCase(
+  base: IndexedCase | undefined,
+  run: IndexedCase,
+  config: LabsConfig,
+  paired: boolean
+): BenchResult {
+  const { key } = run;
+  const skip = (reason: string): SkippedBench => ({ kind: 'skipped', key, reason });
+  if (run.error !== undefined) {
+    return {
+      kind: 'failed',
+      key,
+      check: isAssertionError(run.error),
+      message: errorMessage(run.error),
+    };
+  }
+  if (run.duplicate || base?.duplicate)
+    return skip('Ambiguous benchmark identity ✦ duplicate case in ' + key.file);
+  if (!base) return { kind: 'missing', key, presentIn: 'candidate' };
+  if (base.error !== undefined) {
+    const how = isAssertionError(base.error) ? 'failed its check' : 'errored';
+    return skip(`baseline run ${how}: ${errorMessage(base.error)}`);
+  }
+  if (base.frames || run.frames) {
+    if (!base.frames || !run.frames)
+      return skip('Cannot compare a frame replay with a microbenchmark');
+    const mismatch = replayMismatch(base.frames, run.frames);
+    if (mismatch) return skip('Frame replay differs ✦ ' + mismatch);
+  } else if (base.args !== run.args) return skip('Benchmark arguments differ');
+
+  if (outputChanged(base, run, config.snapshotTolerance)) {
+    return {
+      kind: 'changed',
+      key,
+      baselineP50: typicalTime(base),
+      candidateP50: typicalTime(run),
+    };
+  }
+  if (
+    [base, run].some(
+      (side) =>
+        side.frames &&
+        side.frames.traces.length > 1 &&
+        side.snapshot !== undefined &&
+        !side.snapshotVariants
+    )
+  )
+    return skip('Only the first replay output was saved. Record the scene again.');
+  if (!!base.gpu !== !!run.gpu) return skip('Cannot compare CPU and GPU timings');
+  if (
+    !!(base.gcStats && base.gcStats.source !== 'replay') !==
+    !!(run.gcStats && run.gcStats.source !== 'replay')
+  )
+    return skip('GC observation during sampling differs between runs');
+  if (base.batch !== undefined && run.batch !== undefined && base.batch !== run.batch)
+    return skip(
+      `sampling changed from ${base.batch ? 'batched to unbatched' : 'unbatched to batched'}. Pin the same mode with .batch() to compare timings.`
+    );
+
+  const warnings: string[] = [];
+  const shared = base.warnings.filter((message) => run.warnings.includes(message));
+  if (shared.length) warnings.push(`both runs ✦ ${shared.join(' ✦ ')}`);
+  for (const [side, entry] of [
+    ['baseline', base],
+    ['candidate', run],
+  ] as const) {
+    const unique = entry.warnings.filter((message) => !shared.includes(message));
+    if (unique.length) warnings.push(`${side} ✦ ${unique.join(' ✦ ')}`);
+  }
+  const opts = { alpha: config.alpha, minDelta: config.minDelta };
+  if (base.frames && run.frames)
+    return compareFrames(key, base.frames, run.frames, opts, warnings, paired);
+
+  const baselineRunMedians = base.runMedians ?? [];
+  const candidateRunMedians = run.runMedians ?? [];
+  const time = classify(baselineRunMedians, candidateRunMedians, opts);
+  if (time.verdict === 'skipped') {
+    return skip(time.reason);
+  }
+
+  const baselineMedian = median(baselineRunMedians);
+  const candidateMedian = median(candidateRunMedians);
+  const calibration = calibrationSensitive(base, run, time.verdict, opts);
+  if (calibration) warnings.push(calibration);
+
+  const gc =
+    base.gcObserved === run.gcObserved &&
+    base.gcStats?.source === run.gcStats?.source &&
+    base.gcStats?.durationKind === run.gcStats?.durationKind
+      ? metricChange(base.gcValue, run.gcValue)
+      : undefined;
+  const heap =
+    base.heapSource === run.heapSource ? metricChange(base.heapP50, run.heapP50) : undefined;
+  return {
+    kind: 'eligible',
+    key,
+    baselineP50: baselineMedian,
+    candidateP50: candidateMedian,
+    baselineP99: base.p99,
+    candidateP99: run.p99,
+    baselineRunMedians,
+    candidateRunMedians,
+    baselineSamples: base.samples,
+    candidateSamples: run.samples,
+    deltaP50: candidateMedian / baselineMedian - 1,
+    deltaP99: base.p99 > 0 && run.p99 > 0 ? run.p99 / base.p99 - 1 : null,
+    ...time,
+    ...(warnings.length ? { warnings } : {}),
+    ...(gc
+      ? {
+          gc: run.gcObserved
+            ? {
+                ...gc,
+                observed: true,
+                baselineStats: base.gcStats,
+                candidateStats: run.gcStats,
+              }
+            : gc,
+        }
+      : {}),
+    ...(heap ? { heap: { ...heap, ...(run.heapSource ? { source: run.heapSource } : {}) } } : {}),
+  };
+}
+
+/** Correctness failures and measured regressions take precedence over missing evidence. */
+function outcome(benches: BenchResult[], stable: boolean): CompareResult['outcome'] {
+  if (benches.some((b) => b.kind === 'changed' || b.kind === 'failed')) return 'failed';
+  if (benches.some((b) => (b.kind === 'eligible' || b.kind === 'frames') && b.verdict === 'slower'))
+    return 'slower';
+  if (!stable || !benches.length) return 'incomplete';
+  for (const bench of benches) {
+    if (bench.kind === 'missing' || bench.kind === 'skipped') return 'incomplete';
+    if (bench.kind === 'frames' && !bench.calibration.stable) return 'incomplete';
+    if ((bench.kind === 'eligible' || bench.kind === 'frames') && bench.verdict === 'inconclusive')
+      return 'incomplete';
+  }
+  return 'passed';
+}
+
+/** An explicitly requested comparison still has an outcome when its baseline is unavailable. */
+export function unavailableComparison(
+  candidate: SavedResult,
+  baselineName: string,
+  reason: string
+): CompareResult {
+  return {
+    baselineName,
+    candidateName: candidate.name,
+    hardware: candidate.hardware,
+    environmentFailures: [reason],
+    environmentWarnings: [],
+    benches: [],
+    outcome: 'incomplete',
+  };
+}
+
 export function compare(
   baseline: SavedResult,
   candidate: SavedResult,
   config: LabsConfig
 ): CompareResult {
-  const opts: Required<ClassifyOptions> = {
-    alpha: config.alpha,
-    minDelta: config.minDelta,
-  };
-
+  const paired = arePaired(baseline, candidate);
+  const clock = assessClock(baseline, candidate, paired);
   const environmentFailures: string[] = [];
   for (const check of ENVIRONMENT_CHECKS) {
     const result = check(baseline, candidate);
     if (!result.ok) environmentFailures.push(result.reason);
   }
-
-  const environmentWarnings: string[] = [];
-  for (const warn of ENVIRONMENT_WARNINGS) {
-    environmentWarnings.push(...warn(baseline, candidate));
-  }
-
   const benches: BenchResult[] = [];
-
-  if (environmentFailures.length > 0) {
-    return {
-      baselineName: baseline.name,
-      candidateName: candidate.name,
-      ...(baseline.git ? { baselineGit: baseline.git } : {}),
-      ...(candidate.git ? { candidateGit: candidate.git } : {}),
-      hardware: baseline.hardware,
-      environmentFailures,
-      environmentWarnings,
-      benches,
-    };
-  }
-
-  const baseIndex = buildIndex(baseline);
-  const candidateIndex = buildIndex(candidate);
-
-  for (const [key] of baseIndex) {
-    if (!candidateIndex.has(key)) {
-      const parts = key.split('\0');
-      benches.push({
-        kind: 'missing',
-        key: { file: parts[0], group: parts[1] || parts[2], name: parts[2] },
-        presentIn: 'baseline',
-      });
+  if (!environmentFailures.length) {
+    const before = buildIndex(baseline);
+    const after = buildIndex(candidate);
+    for (const [id, { key }] of before) {
+      if (!after.has(id)) benches.push({ kind: 'missing', key, presentIn: 'baseline' });
     }
+    for (const [id, run] of after) benches.push(compareCase(before.get(id), run, config, paired));
   }
-
-  for (const f of candidate.files) {
-    for (const trial of f.benchmarks) {
-      for (const run of trialRuns(trial)) {
-        const key = trialKey(f.file, trial, run.name);
-        const key_ = benchKey(f.file, trial, run.name);
-        const base = baseIndex.get(key);
-
-        if (base === undefined) {
-          benches.push({ kind: 'missing', key: key_, presentIn: 'candidate' });
-          continue;
-        }
-
-        if (run.error !== undefined) {
-          benches.push({
-            kind: 'failed',
-            key: key_,
-            check: isAssertionError(run.error),
-            message: errorMessage(run.error),
-          });
-          continue;
-        }
-
-        if (base.error !== undefined) {
-          const how = isAssertionError(base.error) ? 'failed its check' : 'errored';
-          benches.push({
-            kind: 'skipped',
-            key: key_,
-            reason: `baseline run ${how}: ${errorMessage(base.error)}`,
-          });
-          continue;
-        }
-
-        if (base.frames || run.frames) {
-          if (!base.frames || !run.frames) {
-            benches.push({
-              kind: 'skipped',
-              key: key_,
-              reason: 'Cannot compare a frame replay with a microbenchmark',
-            });
-            continue;
-          }
-          const mismatch = replayMismatch(base.frames, run.frames);
-          if (mismatch) {
-            benches.push({
-              kind: 'skipped',
-              key: key_,
-              reason: 'Frame replay differs ✦ ' + mismatch,
-            });
-            continue;
-          }
-        }
-
-        // Output changes take precedence over speed verdicts.
-        if (outputChanged(base, run, config.snapshotTolerance)) {
-          benches.push({
-            kind: 'changed',
-            key: key_,
-            baselineP50: typicalTime(base),
-            candidateP50: typicalTime(run),
-          });
-          continue;
-        }
-
-        if (
-          [base, run].some(
-            (side) =>
-              side.frames &&
-              side.frames.traces.length > 1 &&
-              side.snapshot !== undefined &&
-              !side.snapshotVariants
-          )
-        ) {
-          benches.push({
-            kind: 'skipped',
-            key: key_,
-            reason: 'Only the first replay output was saved. Record the scene again.',
-          });
-          continue;
-        }
-
-        if (!!base.gpu !== !!run.gpu) {
-          benches.push({ kind: 'skipped', key: key_, reason: 'Cannot compare CPU and GPU timings' });
-          continue;
-        }
-
-        if (
-          !!(base.gcStats && base.gcStats.source !== 'replay') !==
-          !!(run.gcStats && run.gcStats.source !== 'replay')
-        ) {
-          benches.push({
-            kind: 'skipped',
-            key: key_,
-            reason: 'GC observation during sampling differs between runs',
-          });
-          continue;
-        }
-
-        if (base.batch !== undefined && run.batch !== undefined && base.batch !== run.batch) {
-          benches.push({
-            kind: 'skipped',
-            key: key_,
-            reason: `sampling changed from ${base.batch ? 'batched to unbatched' : 'unbatched to batched'}. Pin the same mode with .batch() to compare timings.`,
-          });
-          continue;
-        }
-
-        const warnings: string[] = [];
-        const shared = base.warnings.filter((message) => run.warnings.includes(message));
-        if (shared.length) warnings.push(`both runs ✦ ${shared.join(' ✦ ')}`);
-        for (const [side, entry] of [
-          ['baseline', base],
-          ['candidate', run],
-        ] as const) {
-          const unique = entry.warnings.filter((message) => !shared.includes(message));
-          if (unique.length) warnings.push(`${side} ✦ ${unique.join(' ✦ ')}`);
-        }
-        if (base.frames && run.frames) {
-          benches.push(
-            compareFrames(
-              key_,
-              base.frames,
-              run.frames,
-              opts,
-              warnings,
-              arePaired(baseline, candidate)
-            )
-          );
-          continue;
-        }
-
-        const baselineRunMedians = base.runMedians ?? [];
-        const candidateRunMedians = run.runMedians ?? [];
-        const time = classify(baselineRunMedians, candidateRunMedians, opts);
-        if (time.verdict === 'skipped') {
-          benches.push({ kind: 'skipped', key: key_, reason: time.reason });
-          continue;
-        }
-
-        const baselineMedian = median(baselineRunMedians);
-        const candidateMedian = median(candidateRunMedians);
-        const calibration = calibrationSensitive(base, run, time.verdict, opts);
-        if (calibration) warnings.push(calibration);
-
-        const gc =
-          base.gcObserved === run.gcObserved &&
-          base.gcStats?.source === run.gcStats?.source &&
-          base.gcStats?.durationKind === run.gcStats?.durationKind
-            ? metricChange(base.gcValue, run.gcValue)
-            : undefined;
-        const heap =
-          base.heapSource === run.heapSource ? metricChange(base.heapP50, run.heapP50) : undefined;
-        benches.push({
-          kind: 'eligible',
-          key: key_,
-          baselineP50: baselineMedian,
-          candidateP50: candidateMedian,
-          baselineP99: base.p99,
-          candidateP99: run.p99,
-          baselineRunMedians,
-          candidateRunMedians,
-          baselineSamples: base.samples,
-          candidateSamples: run.samples,
-          deltaP50: candidateMedian / baselineMedian - 1,
-          deltaP99: base.p99 > 0 && run.p99 > 0 ? run.p99 / base.p99 - 1 : null,
-          ...time,
-          ...(warnings.length ? { warnings } : {}),
-          ...(gc
-            ? {
-                gc: run.gcObserved
-                  ? {
-                      ...gc,
-                      observed: true,
-                      baselineStats: base.gcStats,
-                      candidateStats: run.gcStats,
-                    }
-                  : gc,
-              }
-            : {}),
-          ...(heap
-            ? { heap: { ...heap, ...(run.heapSource ? { source: run.heapSource } : {}) } }
-            : {}),
-        });
-      }
-    }
-  }
-
   return {
     baselineName: baseline.name,
     candidateName: candidate.name,
@@ -614,14 +556,17 @@ export function compare(
     ...(candidate.git ? { candidateGit: candidate.git } : {}),
     hardware: baseline.hardware,
     environmentFailures,
-    environmentWarnings,
+    environmentWarnings: [...clock.warnings, ...warnFreshRunCountMismatch(baseline, candidate)],
     benches,
+    outcome: outcome(benches, clock.stable),
   };
 }
 
-/** Whether correctness checks should fail the CLI command. */
-export function compareFailed(result: CompareResult): boolean {
-  return result.benches.some((b) => b.kind === 'changed' || b.kind === 'failed');
+export function comparisonExitCode(result: CompareResult, failOnSlower: boolean): 0 | 1 | 2 {
+  if (result.outcome === 'failed') return 1;
+  if (!failOnSlower) return 0;
+  if (result.outcome === 'slower') return 1;
+  return result.outcome === 'incomplete' ? 2 : 0;
 }
 
 // ─── Report formatting ───────────────────────────────────────────────────────
@@ -669,7 +614,7 @@ export function printCompareReport(result: CompareResult, config: LabsConfig): v
   }
 
   if (result.environmentFailures.length > 0) {
-    console.log(`${RED}✖ cannot compare — environment check failed${RESET}`);
+    console.log(`${RED}✖ cannot compare${RESET}`);
     for (const reason of result.environmentFailures) {
       console.log(`  ${DIM}✦ ${reason}${RESET}`);
     }
@@ -677,9 +622,11 @@ export function printCompareReport(result: CompareResult, config: LabsConfig): v
     return;
   }
 
+  const labelFor = ({ file, group, name }: BenchKey) =>
+    [file, group !== name && group, name || 'anonymous'].filter(Boolean).join(' › ');
   const frames = result.benches.filter((b) => b.kind === 'frames');
   for (const bench of frames) {
-    console.log(bench.key.name);
+    console.log(labelFor(bench.key));
     for (const warning of bench.warnings) console.log('⚠ ' + warning);
     for (const row of frameComparisonReport(bench, 72)) console.log('  ' + row);
   }
@@ -697,13 +644,7 @@ export function printCompareReport(result: CompareResult, config: LabsConfig): v
     (b): b is MissingBench => b.kind === 'missing' && b.presentIn === 'candidate'
   );
 
-  if (
-    rows.length === 0 &&
-    frames.length === 0 &&
-    failed.length === 0 &&
-    skipped.length === 0 &&
-    candidateOnly.length === 0
-  ) {
+  if (result.benches.length === 0) {
     console.log(`${DIM}No benchmarks to compare${RESET}`);
     return;
   }
@@ -916,10 +857,7 @@ export function printCompareReport(result: CompareResult, config: LabsConfig): v
   if (candidateOnly.length > 0) {
     console.log(`\n${DIM}new in candidate (not in baseline)${RESET}`);
     for (const b of candidateOnly) {
-      const label =
-        b.key.group && b.key.group !== b.key.name
-          ? `${b.key.group} > ${b.key.name || 'anonymous'}`
-          : b.key.name || 'anonymous';
+      const label = labelFor(b.key);
       console.log(`  ${DIM}✦ ${label}${RESET}`);
     }
   }
@@ -927,10 +865,7 @@ export function printCompareReport(result: CompareResult, config: LabsConfig): v
   if (baselineOnly.length > 0) {
     console.log(`\n${DIM}removed from candidate (only in baseline)${RESET}`);
     for (const b of baselineOnly) {
-      const label =
-        b.key.group && b.key.group !== b.key.name
-          ? `${b.key.group} > ${b.key.name || 'anonymous'}`
-          : b.key.name || 'anonymous';
+      const label = labelFor(b.key);
       console.log(`  ${DIM}✦ ${label}${RESET}`);
     }
   }
@@ -951,8 +886,11 @@ export function printCompareReport(result: CompareResult, config: LabsConfig): v
   if (neutral > 0) parts.push(`${DIM}${neutral} neutral${RESET}`);
   if (inconclusive > 0) parts.push(`${YELLOW}${inconclusive} inconclusive${RESET}`);
   if (skipped.length > 0) parts.push(`${YELLOW}${skipped.length} skipped${RESET}`);
+  if (candidateOnly.length) parts.push(`${candidateOnly.length} new`);
+  if (baselineOnly.length) parts.push(`${baselineOnly.length} removed`);
 
   console.log(`\n${BOLD}summary${RESET}  ${parts.join('  ')}`);
-  console.log(`${DIM}compared: ${timed.length}  matched: ${result.benches.length}${RESET}`);
+  const matched = result.benches.length - baselineOnly.length - candidateOnly.length;
+  console.log(`${DIM}compared: ${timed.length}  matched: ${matched}  ✦ ${result.outcome}${RESET}`);
   console.log('');
 }

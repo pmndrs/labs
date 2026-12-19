@@ -3,8 +3,8 @@ import type { ReadStream, WriteStream } from 'node:tty';
 import { stripVTControlCharacters } from 'node:util';
 import { describe, it, expect, expectTypeOf, vi } from 'vitest';
 import { bench, defineConfig, type FrameProfile } from '../src/index.ts';
-import { compare } from '../src/compare.ts';
-import { compareJson, comparisonExitCode, runJson } from '../src/cli/json.ts';
+import { compare, comparisonExitCode } from '../src/compare.ts';
+import { compareJson, runJson } from '../src/cli/json.ts';
 import { renderCompareView } from '../src/cli/compare-view.ts';
 import { openCompareScreen } from '../src/cli/compare-screen.ts';
 import { renderRunView } from '../src/cli/run-view.ts';
@@ -353,7 +353,7 @@ describe('frame replay', () => {
       kind: 'skipped',
       reason: expect.stringContaining('unresolved frame intervals'),
     });
-    expect(comparisonExitCode(result, config, b, true)).toBe(2);
+    expect(comparisonExitCode(result, true)).toBe(2);
     trace.intervalMs.fill(1000 / 60);
     trace.elapsedMs = 0;
     expect(compare(a, b, config).benches[0]).toMatchObject({ kind: 'skipped' });
@@ -436,7 +436,7 @@ describe('frame replay', () => {
     expect(out.summary.intervalMs.p99).toBeCloseTo(1000 / 60);
     expect(out.traces[0].intervalMs.at(-1)).toBe(52);
     const comparison = compare(a, b, config);
-    const row = compareJson(comparison, config).benches[0];
+    const row = compareJson(comparison).benches[0];
     expect(row).toMatchObject({
       verdict: 'slower',
       paired: true,
@@ -444,7 +444,7 @@ describe('frame replay', () => {
       change: null,
       differenceMs: expect.closeTo(52 - 1000 / 60),
     });
-    expect(comparisonExitCode(comparison, config, b, true)).toBe(1);
+    expect(comparisonExitCode(comparison, true)).toBe(1);
     const view = renderCompareView(comparison, config, {
       columns: 100,
       rows: 12,
@@ -481,7 +481,7 @@ describe('frame replay', () => {
       });
     }
     const result = compare(a, b, config);
-    const original = compareJson(result, config);
+    const original = compareJson(result);
     const input = Object.assign(new PassThrough(), { isRaw: false, setRawMode: vi.fn() });
     const output = Object.assign(new PassThrough(), { columns: 90, rows: 18 });
     let screen = '';
@@ -522,8 +522,8 @@ describe('frame replay', () => {
       input.write('q');
       await closed;
     }
-    expect(compareJson(result, config)).toEqual(original);
-    expect(comparisonExitCode(result, config, b, true)).toBe(1);
+    expect(compareJson(result)).toEqual(original);
+    expect(comparisonExitCode(result, true)).toBe(1);
   });
 
   it('shows the selected timing and warnings even on narrow terminals', () => {
@@ -592,7 +592,7 @@ describe('frame replay', () => {
       });
     }
     const result = compare(a, b, config);
-    expect(compareJson(result, config).benches[0]).toMatchObject({ baselineMs: 1, candidateMs: 2 });
+    expect(compareJson(result).benches[0]).toMatchObject({ baselineMs: 1, candidateMs: 2 });
     const screen = renderCompareView(result, config, {
       columns: 100,
       rows: 32,
@@ -604,6 +604,60 @@ describe('frame replay', () => {
     expect(screen).toMatch(new RegExp(label + ' +1\\.00 ms +2\\.00 ms +\\+100\\.0%'));
   });
 
+  it('requires evidence of a small effect to call a frame comparison neutral', () => {
+    const a = recording('before'),
+      b = recording('after');
+    profile(a).metric = profile(b).metric = 'work';
+    for (const [i, t] of profile(a).traces.entries()) {
+      t.workMs.fill(i % 2 ? 3 : 1);
+      profile(b).traces[i].workMs.fill(i % 2 ? 1 : 3);
+    }
+    const compareRuns = () => compare(a, b, config);
+    const noisy = compareRuns();
+    expect(compareJson(noisy)).toMatchObject({
+      outcome: 'incomplete',
+      benches: [{ verdict: 'inconclusive', p: 1, change: 0, marginMs: 0.1, paired: true }],
+    });
+    expect(comparisonExitCode(noisy, true)).toBe(2);
+    expect(
+      renderCompareView(noisy, config, {
+        columns: 100,
+        rows: 32,
+        selected: 0,
+        colors: false,
+      }).lines.join('\n')
+    ).toContain('too much variation');
+
+    // Equal motion within a pair cancels. Independent runs retain that uncertainty.
+    for (const [i, t] of profile(b).traces.entries()) t.workMs.fill((i % 2 ? 3 : 1) + 0.01);
+    expect(compareJson(compareRuns())).toMatchObject({
+      outcome: 'passed',
+      benches: [{ verdict: 'neutral', equivalenceP: 1 / 256, paired: true }],
+    });
+    for (const t of profile(b).traces) delete t.pair;
+    expect(compareRuns().benches[0]).toMatchObject({ verdict: 'inconclusive', paired: false });
+    for (const t of profile(a).traces) t.workMs.fill(2);
+    for (const t of profile(b).traces) t.workMs.fill(2.01);
+    expect(compareRuns().benches[0]).toMatchObject({ verdict: 'neutral', paired: false });
+  });
+
+  it('compares stutter against a fraction of one frame even with a zero baseline', () => {
+    const a = recording('before'),
+      b = recording('after');
+    profile(b).traces[0].intervalMs[10] = 30;
+    const result = compare(a, b, config);
+    expect(result.benches[0]).toMatchObject({
+      verdict: 'inconclusive',
+      change: null,
+      marginMs: expect.closeTo((1000 / 60) * config.minDelta),
+    });
+    profile(b).traces[0].intervalMs[10] = 1000 / 60;
+    expect(compare(a, b, config).benches[0]).toMatchObject({
+      verdict: 'neutral',
+      equivalenceP: 1 / 256,
+    });
+  });
+
   it('reports a slow replay alongside a valid comparison', () => {
     const a = recording('before'),
       b = recording('after', true);
@@ -611,7 +665,7 @@ describe('frame replay', () => {
       profile(run).hz = 120;
       for (const trace of profile(run).traces) trace.idleHz = 120;
     }
-    expect(compareJson(compare(a, b, config), config).benches[0]).toMatchObject({
+    expect(compareJson(compare(a, b, config)).benches[0]).toMatchObject({
       verdict: 'slower',
       warnings: [expect.stringContaining('replay cadence differs from the 120 Hz target')],
     });
@@ -647,7 +701,7 @@ describe('frame replay', () => {
       });
     expect(runJson(b, config, true).environment).toMatchObject({ stable: true, pairedDrift: 0 });
     expect(runJson(b, config, true).benches[0].status).toBe('passed');
-    expect(comparisonExitCode(compare(a, b, config), config, b, true)).toBe(0);
+    expect(comparisonExitCode(compare(a, b, config), true)).toBe(0);
 
     profile(a).traces[0].cpuRate = profile(b).traces[0].pairedCpuRate = 1;
     const saved = runJson(b, config, true);
@@ -660,8 +714,8 @@ describe('frame replay', () => {
       verdict: 'neutral',
       warnings: [expect.stringContaining('28.6% between paired replays')],
     });
-    expect(comparisonExitCode(result, config, b, false)).toBe(0);
-    expect(comparisonExitCode(result, config, b, true)).toBe(2);
+    expect(comparisonExitCode(result, false)).toBe(0);
+    expect(comparisonExitCode(result, true)).toBe(2);
   });
 
   it('skips different render sizes even with the same browser viewport', () => {
