@@ -9,7 +9,11 @@ export function frameChange(bench: FrameComparison) {
 }
 
 // Each column keeps the slowest frame at that position across all replays.
-function peaks(profile: FrameProfile, metric: 'intervalMs' | 'workMs' | 'gpuMs', width: number) {
+export function framePeaks(
+  profile: FrameProfile,
+  metric: 'intervalMs' | 'workMs' | 'gpuMs',
+  width: number
+) {
   const bins = new Float64Array(Math.min(profile.frames, Math.max(1, width)));
   for (const trace of profile.traces) {
     trace[metric]?.forEach((v, i) => {
@@ -26,7 +30,7 @@ function graphs(profiles: FrameProfile[], width: number) {
   if (profiles.every((p) => p.traces.every((t) => t.gpuMs))) metrics.push('gpuMs');
   for (const metric of metrics) {
     const label = { intervalMs: 'gap', workMs: 'work', gpuMs: 'GPU' }[metric];
-    const traces = profiles.map((p) => peaks(p, metric, width - 21));
+    const traces = profiles.map((p) => framePeaks(p, metric, width - 21));
     const scale = Math.max(
       ...traces.flat(),
       metric === 'intervalMs' && profiles[0].loop !== 'uncapped'
@@ -43,12 +47,14 @@ function graphs(profiles: FrameProfile[], width: number) {
 }
 
 type Summary = ReturnType<typeof summarizeFrames>;
+export function frameRate(s: Summary) {
+  return 'stepsPerSecond' in s
+    ? (s.stepsPerSecond?.toFixed(1) ?? '—') + ' steps/s'
+    : (s.fps?.toFixed(2) ?? '—') + ' fps';
+}
+
 function summary(s: Summary) {
-  const rate =
-    'stepsPerSecond' in s
-      ? (s.stepsPerSecond?.toFixed(1) ?? '—') + ' steps/s'
-      : (s.fps?.toFixed(2) ?? '—') + ' fps';
-  const parts = [rate, 'avg work ' + s.workMs.avg.toFixed(2) + ' ms'];
+  const parts = [frameRate(s), 'avg work ' + s.workMs.avg.toFixed(2) + ' ms'];
   if (s.gpuMs) parts.push('avg GPU ' + s.gpuMs.avg.toFixed(2) + ' ms');
   if (s.drawCalls)
     parts.push(Number(s.drawCalls.avg.toFixed(1)) + (s.drawCalls.avg === 1 ? ' draw' : ' draws'));

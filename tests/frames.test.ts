@@ -3,6 +3,7 @@ import { bench, defineConfig, type FrameProfile } from '../src/index.ts';
 import { compare } from '../src/compare.ts';
 import { compareJson, comparisonExitCode, runJson } from '../src/cli/json.ts';
 import { renderCompareView } from '../src/cli/compare-view.ts';
+import { renderRunView } from '../src/cli/run-view.ts';
 import { frameStats } from '../src/bench/frames.ts';
 import { type SavedResult, trimStats } from '../src/store.ts';
 
@@ -341,6 +342,8 @@ describe('frame replay', () => {
       problem: 'invalid-timing',
       frames: { summary: { fps: null, longGaps: null, excessMsPerRun: null } },
     });
+    const screen = renderRunView(b, config, { columns: 80, rows: 24, colors: false, selected: 0 });
+    expect(screen.lines.join('\n')).toContain('Frame intervals unavailable');
     const result = compare(a, b, config);
     expect(result.benches[0]).toMatchObject({
       kind: 'skipped',
@@ -361,6 +364,64 @@ describe('frame replay', () => {
       kind: 'skipped',
       reason: expect.stringContaining('args'),
     });
+  });
+
+  it('fits CPU and GPU summaries above the frame chart at wide and narrow widths', () => {
+    const data = recording('flight', true);
+    for (const trace of profile(data).traces) {
+      trace.gpuMs = Array(180).fill(2.5);
+      trace.gpuMs.fill(7, 176);
+      trace.drawCalls = Array(180).fill(12);
+    }
+    for (const [columns, rows] of [
+      [98, 24],
+      [80, 24],
+      [40, 32],
+    ]) {
+      const screen = renderRunView(data, config, { columns, rows, colors: false, selected: 0 });
+      const text = screen.lines.join('\n');
+      expect(text).toMatch(/frame flight +[\d.]+ fps/);
+      expect(text).toMatch(/avg +16.86 ms +p95 +16.67 ms/);
+      expect(text).toMatch(/p50 +16.67 ms +p99 +16.67 ms/);
+      expect(text).toMatch(/CPU +avg +3\.00 ms +p99 +3\.00 ms/);
+      expect(text).toMatch(/GPU +avg +2\.60 ms +p99 +7\.00 ms/);
+      expect(text.indexOf('GPU')).toBeLessThan(text.indexOf('#1'));
+      expect(text).toMatch(/long +8 \(0\.56%\)/);
+      expect(text).toContain('stutter  35.33 ms/run');
+      if (columns === 98) {
+        expect(text).toMatch(/p95 +16\.67 ms +long +8 \(0\.56%\) +CPU/);
+        expect(text).toMatch(/p99 +16\.67 ms +stutter +35\.33 ms\/run +GPU/);
+      }
+      expect(text).not.toMatch(/180 frames|Frame time|█ Frame|fps target/);
+      expect(text).toMatch(/16\.67 ms ┼/);
+      expect(screen.lines.filter((line) => /[│┼]/.test(line))).toHaveLength(5);
+      expect(text).toMatch(/#1 +.*#180 *$/m);
+      expect(text).not.toMatch(/slowest frame|CPU time|GPU time|avg draws|focus/);
+      expect(text).not.toContain('\x1b');
+      expect(screen.maxDetailOffset).toBe(0);
+    }
+  });
+
+  it('overlays CPU and GPU peaks from zero on the frame scale', () => {
+    const data = recording('flight', false, 1);
+    const trace = profile(data).traces[0];
+    trace.workMs.fill(10);
+    trace.gpuMs = Array(180).fill(1000 / 150);
+    const screen = renderRunView(data, config, { columns: 98, rows: 24, colors: false, selected: 0 });
+    const chart = screen.lines.filter((line) => /[│┼]/.test(line));
+    expect(chart.map((line) => line.trimEnd().at(-1))).toEqual(['│', '█', '█', '▒', '▓']);
+  });
+
+  it('labels uncapped throughput in steps per second without a frame target', () => {
+    const data = recording('simulation');
+    profile(data).loop = 'uncapped';
+    const screen = renderRunView(data, config, { columns: 80, rows: 24, colors: false, selected: 0 });
+    const text = screen.lines.join('\n');
+    expect(text).toMatch(/frame flight +60\.0 steps\/s/);
+    expect(text).toMatch(/CPU +avg +3\.00 ms/);
+    expect(text).toContain('long  0 (0%)');
+    expect(text).toContain('stutter  0.00 ms/run');
+    expect(text).not.toMatch(/GPU|fps|target|┼/);
   });
 
   it('keeps the final hitch visible even when p99 misses it', () => {

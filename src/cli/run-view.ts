@@ -1,8 +1,11 @@
 import { isLikelyOptimizedOut, samplingTiers, samplingWarning } from '../bench/diagnostics.ts';
+import { frameRate } from '../bench/format/frames.ts';
 import * as histogramFmt from '../bench/format/histogram.ts';
 import { formatGcColumns } from '../bench/format/gc.ts';
 import { optimizationRows } from '../bench/format/optimization.ts';
+import type { FrameProfile } from '../bench/frames.ts';
 import type { LabsConfig } from '../config.ts';
+import { summarizeFrames } from '../frame-summary.ts';
 import { calibrationExplainedFraction, comparisonResolution, timingProblem } from '../stats.ts';
 import {
   isEnvironmentStable,
@@ -24,9 +27,9 @@ import {
   YELLOW,
 } from '../utils/ansi.ts';
 import { formatBytes, formatNs } from '../utils/units.ts';
+import { frameChart } from './frame-chart.ts';
 import type { TerminalFrame, TerminalViewState } from './screen.ts';
 import { TerminalCanvas, textWidth, wrapText } from './terminal.ts';
-import { frameReport } from '../bench/format/frames.ts';
 import { clockBadge, runtimeLabel } from './utils.ts';
 
 type RunEntry = {
@@ -245,6 +248,68 @@ function consistency(
   canvas.put(y + 3, x + half, duration(high), GRAY, width - half, true);
 }
 
+function timing(canvas: TerminalCanvas, x: number, y: number, label: string, ns: number) {
+  canvas.put(y, x, label, GRAY, 3);
+  canvas.put(y, x + 5, duration(ns), label === 'avg' ? YELLOW + BOLD : GRAY, 11);
+}
+
+function frameDetails(
+  canvas: TerminalCanvas,
+  y: number,
+  profile: FrameProfile,
+  {
+    intervalMs,
+    workMs,
+    gpuMs,
+    longGaps,
+    longGapShare,
+    excessMsPerRun,
+  }: ReturnType<typeof summarizeFrames>,
+  colors: boolean
+) {
+  if (longGaps === null || longGapShare === null || excessMsPerRun === null) {
+    canvas.put(y, 0, 'Frame intervals unavailable', GRAY);
+    return;
+  }
+  timing(canvas, 0, y, 'avg', intervalMs.avg * 1e6);
+  timing(canvas, 0, y + 1, 'p50', intervalMs.p50 * 1e6);
+  timing(canvas, 18, y, 'p95', intervalMs.p95 * 1e6);
+  timing(canvas, 18, y + 1, 'p99', intervalMs.p99 * 1e6);
+
+  const percent = longGapShare * 100;
+  const share = percent > 0 && percent < 0.01 ? '<0.01%' : Number(percent.toFixed(2)) + '%';
+  const long = `${longGaps} (${share})`;
+  const excess = excessMsPerRun === 0 ? '0.00 ms' : duration(excessMsPerRun * 1e6);
+  const stutter = 'stutter  ' + excess + (profile.traces.length > 1 ? '/run' : '');
+  const inline = canvas.width >= 72;
+  const x = inline ? canvas.width - 35 : 0;
+  let bottom = y + 2;
+  const column = 'long     ' + long;
+  if (36 + Math.max(textWidth(column), textWidth(stutter)) <= (inline ? x - 3 : canvas.width)) {
+    canvas.put(y, 36, column, GRAY);
+    canvas.put(y + 1, 36, stutter, GRAY);
+  } else {
+    const label = 'long  ' + long;
+    const offset = Math.max(18, textWidth(label) + 2);
+    const fits = offset + textWidth(stutter) <= canvas.width;
+    canvas.put(bottom, 0, fits ? label : column, GRAY);
+    canvas.put(fits ? bottom : bottom + 1, fits ? offset : 0, stutter, GRAY);
+    bottom += fits ? 1 : 2;
+  }
+
+  if (!inline) y = bottom + 1;
+  const row = (label: string, color: string, stats: typeof workMs) => {
+    canvas.put(y, x, label, color);
+    canvas.put(y, x + 5, 'avg', GRAY);
+    canvas.put(y, x + 9, duration(stats.avg * 1e6), '', 10, true);
+    canvas.put(y, x + 21, 'p99', GRAY);
+    canvas.put(y++, x + 25, duration(stats.p99 * 1e6), '', 10, true);
+  };
+  row('CPU', YELLOW, workMs);
+  if (gpuMs) row('GPU', MAGENTA, gpuMs);
+  frameChart(canvas, profile, Math.max(bottom, y) + 1, colors);
+}
+
 function details(entry: RunEntry | undefined, width: number, state: TerminalViewState): string[] {
   const colors = state.colors !== false;
   const canvas = new TerminalCanvas(width);
@@ -257,19 +322,22 @@ function details(entry: RunEntry | undefined, width: number, state: TerminalView
   const title = `${entry.symbol} ${badge.text} ${entry.name}`;
   const tiers = samplingTiers(stats?.optimization);
   const tier = tiers.length > 1 ? 'Mixed tiers' : tiers[0];
-  const tierWidth = tier ? textWidth(tier) : 0;
-  const inlineTier = tierWidth + 2 + Math.min(textWidth(title), 16) <= width;
-  canvas.put(0, 0, title, BOLD, tier && inlineTier ? width - tierWidth - 2 : width);
+  const frame = stats?.frames && summarizeFrames(stats.frames);
+  const status = frame ? frameRate(frame) : tier;
+  const statusWidth = status ? textWidth(status) : 0;
+  const inlineStatus = statusWidth + 2 + Math.min(textWidth(title), 16) <= width;
+  canvas.put(0, 0, title, BOLD, status && inlineStatus ? width - statusWidth - 2 : width);
   canvas.put(0, 0, entry.symbol, entry.color, 1);
   canvas.put(0, 2, badge.text, badge.style, 5);
   let y = 1;
-  if (tier) {
+  if (status) {
     const warn =
-      tiers.length > 1 ||
-      tier.includes(' → ') ||
-      tier.includes('deopt') ||
-      (stats?.optimization?.target === 'TurboFan' && tier !== 'TurboFan');
-    canvas.put(inlineTier ? 0 : y++, 0, tier, warn ? YELLOW : CYAN, width, true);
+      tier &&
+      (tiers.length > 1 ||
+        tier.includes(' → ') ||
+        tier.includes('deopt') ||
+        (stats?.optimization?.target === 'TurboFan' && tier !== 'TurboFan'));
+    canvas.put(inlineStatus ? 0 : y++, 0, status, warn ? YELLOW : CYAN, width, true);
   }
   const advice = entry.advice ? ` ✦ ${entry.advice}` : '';
   if (textWidth(entry.message + advice) > width) {
@@ -283,10 +351,8 @@ function details(entry: RunEntry | undefined, width: number, state: TerminalView
   }
   if (!stats) return canvas.lines(colors);
   y++;
-  if (stats.frames) {
-    for (const row of frameReport(stats.frames, width)) {
-      for (const line of wrapText(row, width)) canvas.put(y++, 0, line, CYAN);
-    }
+  if (stats.frames && frame) {
+    frameDetails(canvas, y, stats.frames, frame, colors);
     return canvas.lines(colors);
   }
   const range = (
@@ -363,16 +429,9 @@ function details(entry: RunEntry | undefined, width: number, state: TerminalView
       canvas.put(y + 2, x, detail, GRAY, columnWidths[index], true);
     }
   };
-  ['avg', 'p75', 'p99'].forEach((label, index) => {
-    canvas.put(y + index, 0, label, GRAY, 3);
-    canvas.put(
-      y + index,
-      5,
-      duration([stats.avg, stats.p75, stats.p99][index]),
-      index === 0 ? YELLOW + BOLD : GRAY,
-      11
-    );
-  });
+  timing(canvas, 0, y, 'avg', stats.avg);
+  timing(canvas, 0, y + 1, 'p75', stats.p75);
+  timing(canvas, 0, y + 2, 'p99', stats.p99);
   const graphWidth = Math.max(
     16,
     textWidth(duration(stats.min)) + textWidth(duration(stats.max)) + 2
@@ -439,12 +498,6 @@ export function renderRunView(
     };
   }
   const innerWidth = width - 2;
-  const detailLines = details(benches[selected], innerWidth, state);
-  const detailHeight = Math.min(detailLines.length + 1, innerWidth >= 71 ? 17 : 24, height - 8);
-  const detailTop = height - detailHeight - 1;
-  const pageSize = detailTop - 3;
-  const maxDetailOffset = Math.max(0, detailLines.length - detailHeight + 1);
-  const detailOffset = Math.max(0, Math.min(maxDetailOffset, state.detailOffset ?? 0));
   canvas.fill(0, '\x1b[42m' + BLACK, 1, 5);
   canvas.put(0, 1, ' RUN ', '', 5);
   const unstable = !isEnvironmentStable(result);
@@ -505,6 +558,16 @@ export function renderRunView(
     previousGroup = bench.group;
     rows.push({ text: bench.name, index });
   });
+  const detailLines = details(benches[selected], innerWidth, state);
+  const detailHeight = Math.min(
+    detailLines.length + 1,
+    innerWidth >= 71 ? 17 : 24,
+    height - 4 - Math.min(4, rows.length)
+  );
+  const detailTop = height - detailHeight - 1;
+  const pageSize = detailTop - 3;
+  const maxDetailOffset = Math.max(0, detailLines.length - detailHeight + 1);
+  const detailOffset = Math.max(0, Math.min(maxDetailOffset, state.detailOffset ?? 0));
   const activeRow = Math.max(
     0,
     rows.findIndex((row) => row.index === selected)
