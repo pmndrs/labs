@@ -102,9 +102,7 @@ describe('measurement report', () => {
     expect(
       lines.some((line) => line.includes('⚠ Noisy samples: Timings varied widely within a process.'))
     ).toBe(true);
-    expect(
-      lines.some((line) => line.includes('Suggests non-deterministic work or runtime interference.'))
-    ).toBe(true);
+    expect(lines.some((line) => line.includes('runtime interference'))).toBe(false);
     expect(lines.some((line) => line.includes('⚠ random work  ±30.0%'))).toBe(true);
   });
 
@@ -120,7 +118,7 @@ describe('measurement report', () => {
         line.includes('⚠ Inconsistent runs: Median timings changed across fresh runs.')
       )
     ).toBe(true);
-    expect(lines.some((line) => line.includes('Suggests an unstable machine.'))).toBe(true);
+    expect(lines.some((line) => line.includes('unstable machine'))).toBe(false);
     expect(lines.some((line) => line.includes('Median spread: ±10.0% across 8 fresh runs.'))).toBe(
       true
     );

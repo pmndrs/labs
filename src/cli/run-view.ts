@@ -1,9 +1,14 @@
-import { isLikelyOptimizedOut, samplingTiers, samplingWarning } from '../bench/diagnostics.ts';
+import {
+  isLikelyOptimizedOut,
+  samplingTiers,
+  samplingWarning,
+  steadyState,
+} from '../bench/diagnostics.ts';
 import * as histogramFmt from '../bench/format/histogram.ts';
 import { formatGcColumns } from '../bench/format/gc.ts';
 import { optimizationRows } from '../bench/format/optimization.ts';
 import type { LabsConfig } from '../config.ts';
-import { calibrationExplainedFraction, comparisonResolution } from '../stats.ts';
+import { calibrationExplainedFraction, comparisonResolution, timingProblem } from '../stats.ts';
 import {
   isEnvironmentStable,
   type SavedBenchmarkRun,
@@ -38,20 +43,9 @@ type RunEntry = {
   color: string;
   message: string;
   advice: string;
-  tiers?: string;
 };
 
-/** Blocks of a GPU bench that ran at a lower clock than the fastest block, or changed clock inside. */
-export function gpuClockShifts(stats: { blocks?: { freqs: number[]; spreads?: number[] } }): number {
-  const { freqs = [], spreads = [] } = stats.blocks ?? {};
-  const top = Math.max(...freqs);
-  return freqs.filter((rate, i) => rate < top * 0.9 || (spreads[i] ?? 0) > 0.1).length;
-}
-
-/**
- * Report status for one run, shared by the report and the live progress view.
- * Only the most serious problem is reported, with advice on what to do about it.
- */
+/** Report benchmark diagnostics alongside the precision of the recorded medians. */
 export function runStatus(
   trial: SavedBenchmarkTrial,
   run: SavedBenchmarkRun,
@@ -65,7 +59,9 @@ export function runStatus(
     | 'optimized-out'
     | 'nondeterministic'
     | 'unsettled'
+    | 'timing-shift'
     | 'gpu-clock'
+    | 'invalid-timing'
     | 'clock-resolution'
     | 'mixed-tiers'
     | 'deoptimized'
@@ -95,49 +91,31 @@ export function runStatus(
       message: 'No measurements available',
       advice: '',
     };
-  if (isLikelyOptimizedOut(stats, trial.gcMode, noop))
-    return {
-      symbol: '⚠',
-      problem: 'optimized-out',
-      message: 'likely optimized out',
-      advice: 'return the result',
-    };
-  const warning = samplingWarning(stats);
-  if (warning && !stats.varyingOutput) return { symbol: '⚠', ...warning, advice: '' };
-  if (stats.kind === 'gpu') {
-    // The GPU clock settles at one of a few levels per process and can move
-    // mid-block. Blocks probed slower than the fastest, or split inside, ran at
-    // another level. A minority leaves the median of blocks intact.
-    const shifted = gpuClockShifts(stats);
-    const total = stats.blocks?.freqs.length ?? 0;
-    if (stats.unsettled || shifted * 2 >= Math.max(total, 1))
-      return {
-        symbol: '⚠',
-        problem: 'gpu-clock',
-        message: `GPU clock shifted (${shifted}/${total})`,
-        advice: '',
-      };
-  }
-  if (stats.varyingOutput)
-    return {
-      symbol: '⚠',
-      problem: 'nondeterministic',
-      message: 'results change between runs',
-      advice: 'make the work deterministic',
-    };
   const medians = stats.blocks?.medians ?? [];
-  const resolution = medians.length >= 2 ? comparisonResolution(medians) : undefined;
+  const resolution =
+    medians.length >= 2 && !timingProblem(medians) ? comparisonResolution(medians) : undefined;
   const precision =
     resolution === undefined
       ? ''
       : `min detectable change ±${Number((resolution * 100).toPrecision(2))}%`;
-  if (stats.kind !== 'gpu' && stats.unsettled)
+  const warning = samplingWarning(stats);
+  const detail = warning ? ` · ${warning.message}` : '';
+  if (isLikelyOptimizedOut(stats, trial.gcMode, noop))
     return {
       symbol: '⚠',
-      problem: 'unsettled',
-      message: 'timings varied at the end of warm-up' + (precision ? ` · ${precision}` : ''),
+      problem: 'optimized-out',
+      message: 'likely optimized out' + detail,
       minDetectableChange: resolution,
-      advice: '',
+      advice: 'return the result',
+    };
+  if (warning)
+    return {
+      symbol: '⚠',
+      problem: warning.problem,
+      message:
+        warning.message + (warning.problem === 'unsettled' && precision ? ` · ${precision}` : ''),
+      minDetectableChange: resolution,
+      advice: stats.varyingOutput ? 'make the work deterministic' : '',
     };
   if (resolution !== undefined && resolution > minDelta) {
     // Probe readings that track the run medians point at the machine, not the bench
@@ -172,8 +150,10 @@ function entries(result: SavedResult, config: LabsConfig): RunEntry[] {
           (file.context ?? result.context)?.noop,
           config.minDelta
         );
-        const tiers = samplingTiers(run.error === undefined ? run.stats?.optimization : undefined);
-        const summary = problem === 'late-optimization' || problem === 'tier-drop' ? '' : message;
+        const summary =
+          problem === 'late-optimization' || problem === 'tier-drop'
+            ? message.split(' · ').slice(1).join(' · ')
+            : message;
         return {
           file: file.file,
           group: trial.groupName ?? '',
@@ -184,7 +164,6 @@ function entries(result: SavedResult, config: LabsConfig): RunEntry[] {
           color: symbol === '✗' ? RED : symbol === '⚠' ? YELLOW : GREEN,
           message: summary,
           advice,
-          ...(tiers.length > 1 && problem !== 'mixed-tiers' ? { tiers: tiers.join('  ') } : {}),
         };
       })
     )
@@ -262,9 +241,13 @@ function consistency(
   canvas.put(y + 3, x + half, duration(high), GRAY, width - half, true);
 }
 
-function warmupHeading(stats: SavedBenchmarkRun['stats']) {
+function timingHeading(stats: SavedBenchmarkRun['stats'], width: number) {
   const parts: Array<{ text: string; color: string }> = [];
+  if (stats?.timingShift !== undefined) {
+    parts.push({ text: steadyState(stats) ? 'steady state' : 'observed', color: GRAY });
+  }
   const tiers = samplingTiers(stats?.optimization);
+  if (tiers.length) parts.push({ text: width < 50 ? 'entry' : 'entry tier', color: GRAY });
   for (const label of tiers.length > 1 ? ['Mixed'] : tiers)
     parts.push({
       text: label,
@@ -289,7 +272,7 @@ function details(entry: RunEntry | undefined, width: number, state: TerminalView
   const stats = entry.run.error === undefined ? entry.run.stats : undefined;
   const badge = clockBadge(stats?.kind === 'gpu');
   const title = `${entry.symbol} ${badge.text} ${entry.name}`;
-  const metrics = warmupHeading(stats);
+  const metrics = timingHeading(stats, width);
   const summaryWidth = textWidth(metrics.map(({ text }) => text).join('  '));
   const inlineSummary =
     summaryWidth > 0 && summaryWidth + 2 + Math.min(textWidth(title), 16) <= width;
@@ -315,7 +298,6 @@ function details(entry: RunEntry | undefined, width: number, state: TerminalView
     for (const message of wrapText(entry.message, width)) canvas.put(y++, 0, message, entry.color);
     for (const line of wrapText(advice.trim(), width)) canvas.put(y++, 0, line, GRAY);
   }
-  if (entry.tiers) for (const line of wrapText(entry.tiers, width)) canvas.put(y++, 0, line, YELLOW);
   if (!stats) return canvas.lines(colors);
   y++;
   const range = (

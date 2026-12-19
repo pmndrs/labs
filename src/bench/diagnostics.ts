@@ -1,4 +1,5 @@
 import type { GcMode, OptimizationStats, OptimizationTier, Stats } from './types.ts';
+import { timingProblem } from '../stats.ts';
 import { formatNs } from '../utils/units.ts';
 
 /** Compare timings with the empty benchmark measured in the same mode. */
@@ -70,13 +71,7 @@ export function samplingTiers(optimization: Stats['optimization']) {
   return summary ? [summary] : [];
 }
 
-export function samplingWarning(stats?: Pick<Stats, 'optimization' | 'clockFloor'>) {
-  if (stats?.clockFloor !== undefined)
-    return {
-      problem: 'clock-resolution',
-      message: `sample median below the calibrated clock minimum (${formatNs(stats.clockFloor)})`,
-    } as const;
-  const optimization = stats?.optimization;
+function optimizationWarning(optimization?: OptimizationStats) {
   const tiers = samplingTiers(optimization);
   if (tiers.length > 1) return { problem: 'mixed-tiers', message: tiers.join('  ') } as const;
   if (optimization?.deoptimized?.includes('workload'))
@@ -108,4 +103,73 @@ export function samplingWarning(stats?: Pick<Stats, 'optimization' | 'clockFloor
       message: 'Workload entry did not reach TurboFan',
     } as const;
   }
+}
+
+type Timing = Pick<
+  Stats,
+  'warmup' | 'unsettled' | 'timingShift' | 'clockFloor' | 'optimization' | 'blocks'
+>;
+
+/** An older file or a short block may lack evidence about stability during sampling. */
+export function steadyState(stats: Timing) {
+  return (
+    !!stats.warmup &&
+    (!stats.warmup.blocks || stats.warmup.blocks.settled === stats.warmup.blocks.total) &&
+    !stats.unsettled &&
+    stats.timingShift === false &&
+    stats.clockFloor === undefined &&
+    !timingProblem(stats.blocks?.medians ?? [])
+  );
+}
+
+/** Count GPU calibration readings more than ten percent below the fastest one. */
+export function gpuClockShifts(stats: { blocks?: { freqs: number[] } }): number {
+  const rates = stats.blocks?.freqs ?? [];
+  const top = Math.max(...rates);
+  return rates.filter((rate) => rate < top * 0.9).length;
+}
+
+export function samplingWarning(stats?: Timing & Pick<Stats, 'kind' | 'varyingOutput'>) {
+  if (!stats) return;
+  const warnings = [];
+  if (stats.varyingOutput) {
+    warnings.push({ problem: 'nondeterministic', message: 'results change between runs' } as const);
+  }
+  const problem = timingProblem(stats.blocks?.medians ?? []);
+  if (problem) warnings.push({ problem: 'invalid-timing', message: problem } as const);
+  if (stats.clockFloor !== undefined) {
+    warnings.push({
+      problem: 'clock-resolution',
+      message: `sample median below the calibrated clock minimum (${formatNs(stats.clockFloor)})`,
+    } as const);
+  }
+  const tier = optimizationWarning(stats.optimization);
+  if (tier) warnings.push(tier);
+  if (stats.unsettled) {
+    const blocks = stats.warmup?.blocks;
+    warnings.push({
+      problem: 'unsettled',
+      message: blocks
+        ? `warm-up settled in ${blocks.settled}/${blocks.total} blocks`
+        : 'warm-up did not establish stable timings',
+    } as const);
+  }
+  if (stats.timingShift) {
+    warnings.push({ problem: 'timing-shift', message: 'timings shifted during sampling' } as const);
+  }
+  if (stats.kind === 'gpu' && stats.blocks?.freqs.length) {
+    const shifted = gpuClockShifts(stats);
+    const total = stats.blocks.freqs.length;
+    if (shifted * 2 >= total) {
+      warnings.push({
+        problem: 'gpu-clock',
+        message: `GPU calibration varied (${shifted}/${total} blocks)`,
+      } as const);
+    }
+  }
+  if (warnings.length)
+    return {
+      problem: warnings[0].problem,
+      message: warnings.map((warning) => warning.message).join(' · '),
+    };
 }

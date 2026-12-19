@@ -70,7 +70,21 @@ function render(result = fixture(), columns = 100, detailOffset = 0, rows = 30, 
 }
 
 describe('run report', () => {
-  it('shows the measured tier and preparation time instead of the early natural probe', () => {
+  it('distinguishes steady timings from an observed run that changed speed', () => {
+    const result = fixture();
+    const stats = result.files[0].benchmarks[0].runs[0].stats!;
+    stats.warmup = { time: 50e6, phase: 'sampling' };
+    stats.timingShift = false;
+    expect(render(result).lines.join('\n')).toContain('steady state');
+
+    stats.timingShift = true;
+    const text = render(result).lines.join('\n');
+    expect(text).toContain('observed');
+    expect(text).toContain('timings shifted during sampling');
+    expect(text).not.toContain('steady state');
+  });
+
+  it('labels the observed entry tier and hides the early natural probe', () => {
     const result = fixture();
     const stats = result.files[0].benchmarks[0].runs[0].stats!;
     stats.optimization = {
@@ -83,14 +97,14 @@ describe('run report', () => {
     stats.warmup = { time: 8e6, phase: 'sampling' };
     for (const columns of [40, 100]) {
       const text = render(result, columns, 0, 40).lines.join('\n');
-      expect(text).toMatch(/TurboFan *$/m);
+      expect(text).toMatch(/entry( tier)? +TurboFan *$/m);
       expect(text).not.toMatch(/Sparkplug|5.00 ms|→|\?|\(\d\/\d\)|sampling|forced|natural/);
     }
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     try {
       replayReport(result, defineConfig({ benchDir: '.' }));
       const report = stripVTControlCharacters(log.mock.calls.flat().join('\n'));
-      expect(report).toMatch(/warmup +TurboFan *$/m);
+      expect(report).toMatch(/entry tier +TurboFan *$/m);
       expect(report).not.toMatch(/Sparkplug|5.00 ms|sampling|forced/);
     } finally {
       log.mockRestore();
@@ -155,7 +169,7 @@ describe('run report', () => {
     try {
       replayReport(result, defineConfig({ benchDir: '.' }));
       const report = stripVTControlCharacters(log.mock.calls.flat().join('\n'));
-      expect(report).toMatch(/warmup +Mixed *$/m);
+      expect(report).toMatch(/entry tier +Mixed *$/m);
       expect(report).toContain('⚠ Maglev (4/5)  Maglev → TurboFan (1/5)');
     } finally {
       log.mockRestore();
@@ -339,7 +353,7 @@ describe('run report', () => {
     {
       name: 'unsettled',
       change: { unsettled: true },
-      line: /timings varied at the end of warm-up.*min detectable change/,
+      line: /warm-up did not establish stable timings.*min detectable change/,
     },
     {
       name: 'nondeterministic',

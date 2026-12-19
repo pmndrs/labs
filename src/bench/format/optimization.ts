@@ -1,5 +1,5 @@
 import type { OptimizationSample, Stats } from '../types.ts';
-import { samplingTiers } from '../diagnostics.ts';
+import { samplingTiers, steadyState } from '../diagnostics.ts';
 import { median } from '../../stats.ts';
 import { formatNs } from '../../utils/units.ts';
 
@@ -26,13 +26,27 @@ export function formatOptimization(
 
 /** Describe verified sampling outcomes and available entry-tier diagnostics. */
 export function optimizationRows(
-  stats: Pick<Stats, 'kind' | 'optimization' | 'plan' | 'warmup'>
+  stats: Pick<
+    Stats,
+    | 'kind'
+    | 'optimization'
+    | 'plan'
+    | 'warmup'
+    | 'timingShift'
+    | 'unsettled'
+    | 'clockFloor'
+    | 'blocks'
+  >
 ): Array<{ label: string; value: string }> {
   const rows: Array<{ label: string; value: string }> = [];
+  if (stats.timingShift !== undefined) {
+    rows.push({ label: 'timings', value: steadyState(stats) ? 'steady state' : 'observed' });
+  }
   const tiers = samplingTiers(stats.optimization);
   if (stats.optimization?.mode === 'prepared' || tiers.length > 1) {
     const tier = tiers.length > 1 ? 'Mixed' : tiers[0];
-    return tier ? [{ label: 'warmup', value: tier }] : [];
+    if (tier) rows.push({ label: 'entry tier', value: tier });
+    return rows;
   }
   if (stats.optimization?.mode === 'natural') {
     const { benchmark, workload, harness } = stats.optimization;

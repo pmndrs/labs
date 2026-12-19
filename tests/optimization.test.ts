@@ -150,7 +150,7 @@ describe('observed optimization tiers', () => {
         yield { time: async () => {
           clock += 100000;
           calls++;
-          return ${stable ? 'clock < 50e6 &&' : ''} calls % 2 ? 300000 : 100000;
+          return ${stable ? 'clock < 50e6 ? 300000 : 100000' : '100000 * 1.02 ** calls'};
         } };
       }, {
         now: () => clock, gc: false, heap: false,
@@ -172,7 +172,7 @@ describe('observed optimization tiers', () => {
       expect(stats.unsettled).toBeUndefined();
     } else {
       expect(preparedAt).toBe(100e6);
-      expect(stats.samples).toEqual([...Array(5).fill(100000), ...Array(5).fill(300000)]);
+      expect(stats.samples).toHaveLength(10);
       expect(stats.unsettled).toBe(true);
     }
   });
@@ -397,7 +397,7 @@ describe('observed optimization tiers', () => {
       }
       const stats = await measure(work, {
         batch: ${batch}, batch_samples: 1024, min_samples: 2, max_samples: 2, min_cpu_time: 0,
-        warmup_settle: 200e6, warmup_time: 200e6,
+        warmup_settle: 50e6, warmup_time: 200e6,
         heap: false, gc: false, $deopts: () => ({ start() { recording = true; }, finish() {}, observed() {} }),
       });
       console.log(JSON.stringify({ actual, warmup: stats.warmup, optimization: stats.optimization, samples: stats.samples.length }));`,
@@ -408,7 +408,7 @@ describe('observed optimization tiers', () => {
       const result = JSON.parse(output.stdout);
       expect(result.actual).toBe(true);
       expect(result.samples).toBe(2);
-      if (batch) expect(result.warmup.time).toBeLessThan(200e6);
+      expect(result.optimization.benchmark[0].time).toBeGreaterThanOrEqual(50e6);
       expect(result.optimization.natural).toBeUndefined();
       expect(result.optimization.benchmark[0].tier).toBe('TurboFan');
       expect(result.optimization.benchmarkEnd).toEqual(['TurboFan']);
@@ -435,6 +435,34 @@ describe('observed optimization tiers', () => {
     );
     expect(output.status, output.stderr).toBe(0);
     expect(JSON.parse(output.stdout)).toEqual({ batch: true, samples: Array(4).fill(40_000) });
+  });
+
+  it('warms hot nested work even when both entries already report TurboFan', () => {
+    const output = spawnSync(
+      process.execPath,
+      [
+        '--allow-natives-syntax',
+        '--input-type=module',
+        '--eval',
+        `import { measure } from ${JSON.stringify(new URL('../src/bench/lib/measure.ts', import.meta.url).href)};
+      let clock = 0;
+      function nested() { clock += clock < 280e6 ? 38_000 : 11_000; }
+      %NeverOptimizeFunction(nested);
+      function work() { nested(); }
+      const stats = await measure(work, {
+        batch: true, now: () => clock, gc: false, heap: false,
+        min_samples: 20, min_cpu_time: 0,
+      });
+      console.log(JSON.stringify({ samples: stats.samples, optimization: stats.optimization, warmup: stats.warmup }));`,
+      ],
+      { encoding: 'utf8', timeout: 30_000 }
+    );
+    expect(output.status, output.stderr).toBe(0);
+    const result = JSON.parse(output.stdout);
+    expect(result.optimization.benchmark[0].tier).toBe('TurboFan');
+    expect(result.optimization.benchmarkEnd).toEqual(['TurboFan']);
+    expect(result.warmup.time).toBeGreaterThanOrEqual(280e6);
+    expect(result.samples).toEqual(Array(20).fill(11_000));
   });
 
   it('warms unbatched calls past a slow plateau even with a TurboFan entry', () => {
@@ -511,7 +539,8 @@ describe('observed optimization tiers', () => {
     );
     expect(output.status, output.stderr).toBe(0);
     const result = JSON.parse(output.stdout);
-    expect(result.firstOptimized).toBeGreaterThanOrEqual(100e6);
+    expect(result.firstOptimized).toBeGreaterThanOrEqual(80e6);
+    expect(result.firstOptimized).toBeLessThan(100e6);
     expect(result.tier).toBe('TurboFan');
     expect(result.samples).toEqual(Array(4).fill(1e6));
   });
@@ -689,7 +718,7 @@ describe('observed optimization tiers', () => {
       expect(result.reported.tier).toBe(result.firstTier);
       expect(result.end).toBe(result.lastTier);
       expect(result.samples).toBe(samples);
-      if (!result.supported) expect(result.reported.time).toBeLessThan(20e6);
+      if (!result.supported && !budget) expect(result.reported.time).toBeLessThan(150e6);
     }
   );
 

@@ -107,7 +107,7 @@ function errorReplacer(_: string, v: any): any {
 /**
  * Child mode: measure a single trial in this fresh process and write it out.
  * Skips calibration and rendering, the parent worker owns both. Records a
- * calibration rate for the clock gate and replays the pilot's plan when given.
+ * calibration rate for comparison diagnostics and replays the pilot's plan when given.
  */
 async function childMain(index: number): Promise<void> {
   const dispose =
@@ -301,6 +301,11 @@ function mergeStats(list: Stats[], calibrationRates: number[]): Stats {
   const gcs = list.map((s) => s.gc).filter((gc) => gc && 'total' in gc) as GcStats[];
   const medians = list.map((s) => s.p50);
   const vrams = list.flatMap((s) => (s.vram === undefined ? [] : [s.vram]));
+  const timingShift = list.some((s) => s.timingShift)
+    ? true
+    : list.every((s) => s.timingShift === false)
+      ? false
+      : undefined;
   const clockFloor = Math.max(...list.map((s) => s.clockFloor ?? 0));
 
   return {
@@ -315,6 +320,7 @@ function mergeStats(list: Stats[], calibrationRates: number[]): Stats {
     p999: percentile(samples, 0.999),
     avg: samples.reduce((a, v) => a + v, 0) / samples.length,
     ticks: list.reduce((a, s) => a + s.ticks, 0),
+    timingShift,
     ...(clockFloor > 0 ? { clockFloor } : {}),
     ...(heaps.length === list.length ? { heap: mergeRange(heaps) } : {}),
     ...(gcs.length === list.length ? { gc: mergeGc(gcs) } : {}),
@@ -395,8 +401,7 @@ function mergeBlocks(parts: Array<{ trial: Trial; calibrationRate: number }>): T
             stats,
             survivors.map((p) => p.calibrationRate)
           ),
-          // A majority keeps one disturbed block from marking the bench
-          unsettled: stats.filter((s) => s.unsettled).length > stats.length / 2,
+          unsettled: stats.some((s) => s.unsettled),
           varyingOutput: snapshots.size > 1,
           ...mergeWarmup(stats),
         },

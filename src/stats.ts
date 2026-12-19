@@ -8,7 +8,8 @@
 function sortedMedian(s: Float64Array): number {
   if (s.length === 0) return 0;
   const mid = s.length >> 1;
-  return s.length % 2 === 1 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
+  if (s.length % 2 === 1) return s[mid];
+  return s[mid - 1] + (s[mid] - s[mid - 1]) / 2;
 }
 
 /** Median absolute deviation around `m`, reusing `scratch` for the deviations. */
@@ -147,32 +148,6 @@ function erfc(x: number): number {
   return poly * Math.exp(-(x * x));
 }
 
-/**
- * Cliff's delta is a non-parametric effect size measuring how separated two
- * distributions are. Returns a value in [-1, +1]: 0 = perfect overlap,
- * ±1 = no overlap. Positive when `a` tends to be larger than `b`.
- *
- * Standard interpretation (Romano et al. 2006):
- *   |d| < 0.147  negligible
- *   |d| < 0.33   small
- *   |d| < 0.474  medium
- *   |d| ≥ 0.474  large
- */
-export function cliffsD(a: number[], b: number[]): number {
-  const n1 = a.length;
-  const n2 = b.length;
-  if (n1 === 0 || n2 === 0) return 0;
-  let more = 0;
-  let less = 0;
-  for (let i = 0; i < n1; i++) {
-    for (let j = 0; j < n2; j++) {
-      if (a[i] > b[j]) more++;
-      else if (a[i] < b[j]) less++;
-    }
-  }
-  return (more - less) / (n1 * n2);
-}
-
 /** Exact tie-free null distribution of the Mann-Whitney U statistic, P(U = u). */
 function mannWhitneyNullDistribution(n1: number, n2: number): Float64Array {
   const width = n1 * n2 + 1;
@@ -220,31 +195,27 @@ function mannWhitneyCriticalU(n1: number, n2: number, alpha: number): number {
  *
  * Returns relative deltas (ratio − 1); positive means candidate is larger.
  */
-export function hodgesLehmannDelta(
-  baseline: number[],
-  candidate: number[],
-  alpha = 0.05
-): { delta: number; low: number; high: number } {
-  const buffer = new Float64Array(candidate.length * baseline.length);
-  let count = 0;
-  for (let i = 0; i < candidate.length; i++) {
-    const c = candidate[i];
-    for (let j = 0; j < baseline.length; j++) {
-      const b = baseline[j];
-      if (b > 0) buffer[count++] = c / b;
-    }
+function hodgesLehmannDelta(baseline: number[], candidate: number[], alpha: number) {
+  const ratios = new Float64Array(candidate.length * baseline.length);
+  let index = 0;
+  for (const c of candidate) {
+    for (const b of baseline) ratios[index++] = c / b;
   }
-  if (count === 0) return { delta: 0, low: 0, high: 0 };
-  const ratios = buffer.subarray(0, count).sort();
-
+  ratios.sort();
   const critical = mannWhitneyCriticalU(baseline.length, candidate.length, alpha);
-  const lowIndex = Math.max(0, critical);
-  const highIndex = Math.min(ratios.length - 1, ratios.length - 1 - Math.max(0, critical));
   return {
-    delta: sortedMedian(ratios) - 1,
-    low: ratios[Math.min(lowIndex, highIndex)] - 1,
-    high: ratios[Math.max(lowIndex, highIndex)] - 1,
+    hl: sortedMedian(ratios) - 1,
+    ciLow: ratios[critical] - 1,
+    ciHigh: ratios[ratios.length - 1 - critical] - 1,
   };
+}
+
+/** A zero sample is allowed. Every fresh process must resolve a positive median. */
+export function timingProblem(medians: number[]): string | undefined {
+  const index = medians.findIndex((value) => !Number.isFinite(value) || value <= 0);
+  if (index < 0) return;
+  const problem = medians[index] === 0 ? 'a zero' : 'an invalid';
+  return `block ${index + 1} has ${problem} median. Relative change requires positive, finite times.`;
 }
 
 /**
@@ -309,7 +280,7 @@ export function minMannWhitneyP(n1: number, n2: number): number {
   return Math.min(1, 2 * Math.exp(-logCombinations));
 }
 
-export type Verdict = 'faster' | 'slower' | 'neutral';
+export type Verdict = 'faster' | 'slower' | 'neutral' | 'inconclusive';
 
 export interface ClassifyOptions {
   /** Mann-Whitney U two-tailed significance level. @default 0.05 */
@@ -318,43 +289,60 @@ export interface ClassifyOptions {
   minDelta?: number;
 }
 
-/**
- * Two-gate classification on independent units (block medians):
- *   1. p ≤ alpha: statistical significance (exact Mann-Whitney U)
- *   2. |Hodges-Lehmann delta| ≥ minDelta: practical magnitude
- * Both must hold to declare faster or slower. Cliff's d is reported for
- * context but not gated: on the same units it is a linear transform of the
- * U statistic already behind the p-value. The confidence interval comes from
- * inverting the exact test.
- */
-export function classify(
-  baselineSamples: number[],
-  candidateSamples: number[],
-  opts?: ClassifyOptions
-): {
+export interface TimeEstimate {
   verdict: Verdict;
   p: number;
   d: number;
-  /** Hodges-Lehmann relative delta; positive means candidate is slower. */
   hl: number;
   ciLow: number;
   ciHigh: number;
-  minDelta: number;
-} {
-  const alpha = opts?.alpha ?? 0.05;
-  const minDelta = opts?.minDelta ?? 0.05;
-  const { p } = mannWhitneyU(baselineSamples, candidateSamples);
-  const d = cliffsD(baselineSamples, candidateSamples);
-  const {
-    delta: hl,
-    low: ciLow,
-    high: ciHigh,
-  } = hodgesLehmannDelta(baselineSamples, candidateSamples, alpha);
+  comparisonResolution: number;
+}
 
-  let verdict: Verdict = 'neutral';
-  if (p <= alpha && Math.abs(hl) >= minDelta) {
-    verdict = hl > 0 ? 'slower' : 'faster';
+/** Use every block for the rank test, relative change and confidence interval. */
+export function classify(
+  baseline: number[],
+  candidate: number[],
+  opts: ClassifyOptions = {}
+): TimeEstimate | { verdict: 'skipped'; reason: string } {
+  const { alpha = 0.05, minDelta = 0.05 } = opts;
+  const n = baseline.length;
+  const m = candidate.length;
+  if (n < 2 || m < 2) {
+    return {
+      verdict: 'skipped',
+      reason: `insufficient block replication (baseline: ${n}, candidate: ${m}). Need at least two blocks per side.`,
+    };
+  }
+  for (const [side, medians] of [
+    ['baseline', baseline],
+    ['candidate', candidate],
+  ] as const) {
+    const problem = timingProblem(medians);
+    if (problem) return { verdict: 'skipped', reason: `${side} ${problem}` };
+  }
+  const minP = minMannWhitneyP(n, m);
+  if (minP > alpha) {
+    return {
+      verdict: 'skipped',
+      reason: `block counts cannot reach α=${alpha} (baseline: ${n}, candidate: ${m}, smallest attainable p=${minP.toPrecision(2)}). Add blocks.`,
+    };
   }
 
-  return { verdict, p, d, hl, ciLow, ciHigh, minDelta };
+  const { hl, ciLow, ciHigh } = hodgesLehmannDelta(baseline, candidate, alpha);
+  if (!(Number.isFinite(ciLow) && ciLow <= hl && hl <= ciHigh && Number.isFinite(ciHigh))) {
+    return {
+      verdict: 'skipped',
+      reason: 'Cannot resolve a finite relative change and confidence interval.',
+    };
+  }
+  const { p, U } = mannWhitneyU(baseline, candidate);
+  // Cliff's delta counts wins minus losses over the same pairs. Ties add half a win to U.
+  const d = (2 * U - n * m) / (n * m);
+  const resolution = Math.max(comparisonResolution(baseline), comparisonResolution(candidate));
+  let verdict: Verdict = resolution > minDelta ? 'inconclusive' : 'neutral';
+  if (p <= alpha && hl !== 0 && Math.abs(hl) >= minDelta) {
+    verdict = hl > 0 ? 'slower' : 'faster';
+  }
+  return { verdict, p, d, hl, ciLow, ciHigh, comparisonResolution: resolution };
 }

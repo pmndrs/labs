@@ -162,11 +162,13 @@ export interface Stats {
   /** Output compared with the baseline. */
   snapshot?: Snapshot;
   unsettled?: boolean;
+  /** A sustained shift in sample timings. Absent when there were too few samples to check. */
+  timingShift?: boolean;
   varyingOutput?: boolean;
-  /** Calibrated minimum in ns for unbatched samples when a block's median falls below it. */
+  /** Calibrated minimum in ns per timed sample when a block's median falls below it. */
   clockFloor?: number;
   optimization?: OptimizationStats;
-  /** Elapsed ns until optimization was verified or warmup timings agreed. */
+  /** Elapsed ns until warmup timings settled. */
   warmup?: {
     time: number;
     phase?: 'workload' | 'sampling';
@@ -247,7 +249,7 @@ export interface MeasureOptions {
   warmup_settle?: number;
   /** Target measured duration in ns of each warm-up window. */
   warmup_window?: number;
-  /** Maximum relative range of the recent per-call window timings. */
+  /** Relative tolerance for changes in typical execution time. */
   warmup_tolerance?: number;
   batch_threshold?: number;
   gc?: boolean | ((() => void) & { fallback?: boolean });

@@ -6,6 +6,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { stripVTControlCharacters } from 'node:util';
 import { describe, expect, it, vi } from 'vitest';
 import { compare, printCompareReport } from '../src/compare.ts';
+import { comparisonSummary, renderCompareView } from '../src/cli/compare-view.ts';
+import { compareJson } from '../src/cli/json.ts';
 import { defineConfig } from '../src/config.ts';
 import { mannWhitneyU, minDetectableEffect, relativeSpread } from '../src/stats.ts';
 import type { SavedResult } from '../src/store.ts';
@@ -105,12 +107,15 @@ describe('comparing blocked results', () => {
     ).p;
     expect(pooledP).toBeLessThan(1e-6);
 
-    const bench = compare(a, b, CONFIG).benches[0];
+    const result = compare(a, b, CONFIG);
+    const bench = result.benches[0];
     expect(bench.kind).toBe('eligible');
     if (bench.kind === 'eligible') {
       expect(bench.p).toBeGreaterThan(0.05);
-      expect(bench.verdict).toBe('neutral');
+      expect(bench.verdict).toBe('inconclusive');
     }
+    expect(comparisonSummary(result)).toBe('1 inconclusive');
+    expect(compareJson(result, CONFIG).benches[0].verdict).toBe('inconclusive');
   });
 
   it('flags real shifts that block replication does support', () => {
@@ -150,7 +155,35 @@ describe('comparing blocked results', () => {
     }
   });
 
-  it('skips clock-confounded verdicts when calibration normalization changes the verdict', () => {
+  it('shows the estimated change used for the verdict in every report', () => {
+    // The medians differ by 50%. The median of all pairwise changes is 68.75%.
+    const result = compare(
+      syntheticResult('a', [100, 100, 100, 100, 200, 200, 200, 200]),
+      syntheticResult('b', Array(8).fill(225)),
+      CONFIG
+    );
+    expect(compareJson(result, CONFIG).benches[0]).toMatchObject({
+      verdict: 'slower',
+      change: expect.closeTo(0.6875),
+    });
+    const frame = renderCompareView(result, CONFIG, {
+      columns: 100,
+      rows: 30,
+      selected: 0,
+      colors: false,
+    });
+    expect(frame.lines.find((line) => line.includes('▼ unit'))).toContain('+68.8%');
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      printCompareReport(result, CONFIG);
+      const lines = log.mock.calls.map(([line]) => stripVTControlCharacters(String(line)));
+      expect(lines.find((line) => line.includes('▼ unit'))).toContain('+68.8%');
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it('reports a slowdown with a warning when calibration could explain it', () => {
     // The candidate is slower in wall time purely because its blocks ran at a
     // lower calibration rate: normalized timings are identical
     const aMedians = [100, 100.4, 99.7, 100.2, 99.9, 100.1, 99.8, 100.3];
@@ -159,11 +192,14 @@ describe('comparing blocked results', () => {
     const b = syntheticResult('b', bMedians, { freq: 3.5 });
 
     const bench = compare(a, b, CONFIG).benches[0];
-    expect(bench.kind).toBe('skipped');
-    if (bench.kind === 'skipped') expect(bench.reason).toContain('clock-confounded');
+    expect(bench).toMatchObject({
+      kind: 'eligible',
+      verdict: 'slower',
+      warnings: [expect.stringContaining('Adjusted timings would be neutral')],
+    });
   });
 
-  it('renders clock-confounded skips as a compact table', () => {
+  it('shows calibration sensitivity alongside the comparison', () => {
     const aMedians = [100, 100.4, 99.7, 100.2, 99.9, 100.1, 99.8, 100.3];
     const bMedians = aMedians.map((m) => m * (4.0 / 3.5));
     const result = compare(
@@ -181,8 +217,8 @@ describe('comparing blocked results', () => {
       log.mockRestore();
     }
 
-    expect(lines).toContain('  clock-confounded');
-    expect(lines.some((line) => /^  · unit +slower→neutral · 4\.00→3\.50$/.test(line))).toBe(true);
+    expect(lines.join('\n')).toContain('CPU calibration changed (4.00 → 3.50)');
+    expect(lines.join('\n')).not.toContain('skipped');
   });
 
   it('keeps verdicts when clocks are effectively equal despite probe jitter', () => {

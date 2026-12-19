@@ -27,6 +27,8 @@ function style(bench: BenchResult): { symbol: string; color: string; label: stri
   if (bench.kind === 'eligible') {
     if (bench.verdict === 'faster') return { symbol: '▲', color: GREEN, label: 'faster' };
     if (bench.verdict === 'slower') return { symbol: '▼', color: RED, label: 'slower' };
+    if (bench.verdict === 'inconclusive')
+      return { symbol: '?', color: YELLOW, label: 'inconclusive' };
     return { symbol: '■', color: GRAY, label: 'neutral' };
   }
   if (bench.kind === 'changed') return { symbol: '✗', color: RED, label: 'output changed' };
@@ -43,10 +45,10 @@ function pValue(p: number): string {
   return p < 0.001 ? '< 0.001' : p.toFixed(3);
 }
 
-function change(delta: number | null | undefined, symbol?: string): string {
+function change(delta: number | null | undefined): string {
   if (delta == null || !Number.isFinite(delta)) return '—';
-  if (delta === 0 && !symbol) return '—';
-  return `${symbol ?? (delta < 0 ? '▲' : '▼')} ${formatDelta(delta)}`;
+  if (delta === 0) return '—';
+  return `${delta < 0 ? '▲' : '▼'} ${formatDelta(delta)}`;
 }
 
 function bytes(value: number): string {
@@ -155,13 +157,12 @@ function spread(
 
 function measurements(canvas: TerminalCanvas, bench: EligibleBench, y: number): number {
   const width = canvas.width;
-  const { symbol, color } = style(bench);
   const values = [
     {
       label: 'median',
       base: formatNs(bench.baselineP50),
       cand: formatNs(bench.candidateP50),
-      delta: change(bench.deltaP50, symbol),
+      delta: formatDelta(bench.deltaP50),
     },
     {
       label: 'p99',
@@ -198,7 +199,7 @@ function measurements(canvas: TerminalCanvas, bench: EligibleBench, y: number): 
       canvas.put(y, col.x, value.label, GRAY, col.width, true);
       canvas.put(y + 1, col.x, value.base, '', col.width, true);
       canvas.put(y + 2, col.x, value.cand, '', col.width, true);
-      canvas.put(y + 3, col.x, value.delta, index === 0 ? color : WHITE, col.width, true);
+      canvas.put(y + 3, col.x, value.delta, WHITE, col.width, true);
     });
     canvas.put(y + 1, 0, 'baseline', CYAN, 9);
     canvas.put(y + 2, 0, 'candidate', MAGENTA, 9);
@@ -228,7 +229,7 @@ function measurements(canvas: TerminalCanvas, bench: EligibleBench, y: number): 
   }
   canvas.fill(y, total);
   canvas.fill(y + 1, total);
-  canvas.put(y, 10, values[0].delta, color, 12, true);
+  canvas.put(y, 10, values[0].delta, WHITE, 12, true);
   values.slice(1).forEach((value, index) => {
     const cellWidth = Math.floor(width / 3);
     canvas.put(y + 1, index * cellWidth, value.delta, WHITE, cellWidth - 1, true);
@@ -250,7 +251,8 @@ function detailLines(
     return canvas.lines(colors);
   }
   const { symbol, color } = style(bench);
-  const badge = bench.kind === 'eligible' ? ` p ${pValue(bench.p)} ` : '';
+  const badge =
+    bench.kind === 'eligible' ? ` change ${formatDelta(bench.hl)}   p ${pValue(bench.p)} ` : '';
   const title =
     bench.key.group && bench.key.group !== name(bench)
       ? `${bench.key.group} › ${name(bench)}`
@@ -267,6 +269,7 @@ function detailLines(
   };
   if (bench.kind === 'eligible') {
     y = measurements(canvas, bench, y);
+    for (const warning of bench.warnings ?? []) note(`⚠ ${warning}`, YELLOW);
     if (bench.gc?.observed) {
       for (const [side, stats] of [
         ['baseline', bench.gc.baselineStats],
@@ -309,7 +312,7 @@ function detailLines(
     if (bench.comparisonResolution > config.minDelta) {
       y++;
       note(
-        `⚠ limited resolution ~±${(bench.comparisonResolution * 100).toFixed(0)}%${bench.verdict === 'neutral' ? ' · inconclusive' : ''}`,
+        `⚠ limited resolution ~±${(bench.comparisonResolution * 100).toFixed(0)}%${bench.verdict === 'inconclusive' ? ' · inconclusive' : ''}`,
         YELLOW
       );
     }
@@ -438,8 +441,8 @@ export function renderCompareView(
   listRow(
     1,
     innerWidth >= 71
-      ? ['benchmark', 'baseline', 'candidate', 'Δp50', 'p']
-      : ['benchmark', 'candidate', 'Δp50'],
+      ? ['benchmark', 'baseline', 'candidate', 'change', 'p']
+      : ['benchmark', 'candidate', 'change'],
     [GRAY, GRAY, GRAY, GRAY, GRAY]
   );
   const entries: Array<{ text?: string; color?: string; index?: number }> = [];
@@ -479,7 +482,7 @@ export function renderCompareView(
     if (active) canvas.fill(row, '\x1b[48;5;236m' + WHITE);
     const title = `${active ? '›' : ' '} ${symbol} ${name(bench)}`;
     if (bench.kind === 'eligible' || bench.kind === 'changed') {
-      const delta = bench.kind === 'eligible' ? formatDelta(bench.deltaP50) : '—';
+      const delta = bench.kind === 'eligible' ? formatDelta(bench.hl) : '—';
       listRow(
         row,
         innerWidth >= 71

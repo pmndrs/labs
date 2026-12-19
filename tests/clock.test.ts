@@ -38,6 +38,127 @@ describe('clock-aware browser sampling', () => {
     ).toBe('neutral');
   });
 
+  it('batches a pilot that speeds up after calibration and replays its warmed plan', async () => {
+    let elapsed = 0;
+    let probe = 0;
+    const tune = {
+      ...calibrateClock(() => ++probe * 41),
+      now: () => elapsed,
+      gc: false,
+      heap: false,
+      min_samples: 20,
+      min_cpu_time: 0,
+    };
+    const bench = new B('late speedup', () => {
+      elapsed += elapsed < 30e6 ? 25_000 : 820;
+    });
+    const pilot = (await bench.run(true, tune)).runs[0].stats!;
+    expect(pilot.plan?.batch).toBe(true);
+    expect(pilot.plan!.batch_samples * 820).toBeGreaterThanOrEqual(1e6);
+    expect(pilot.clockFloor).toBeUndefined();
+    expect(pilot.samples).toEqual(Array(20).fill(820));
+
+    elapsed = 0;
+    const replay = (await bench.run(true, tune, [pilot.plan])).runs[0].stats!;
+    expect(replay.plan).toEqual(pilot.plan);
+    expect(replay.samples).toEqual(pilot.samples);
+  });
+
+  it('sizes batches when warmed calls take less than a clock tick', async () => {
+    let elapsed = 0;
+    let probe = 0;
+    const stats = await measure(
+      () => {
+        elapsed += elapsed < 10e6 ? 1_200_000 : 2_000;
+      },
+      {
+        ...calibrateClock(() => ++probe * 5_000),
+        now: () => Math.floor(elapsed / 5_000) * 5_000,
+        gc: false,
+        min_samples: 20,
+        min_cpu_time: 200e6,
+      }
+    );
+
+    expect(stats.plan!.batch).toBe(true);
+    expect(stats.p50).toBeCloseTo(2_000, -1);
+    expect(stats.ticks * 2_000).toBeLessThan(205e6);
+    expect(stats.warmup).toBeDefined();
+    expect(stats.clockFloor).toBeUndefined();
+  });
+
+  it.each([undefined, true])(
+    'rechecks a batch after calls slow down with batch=%s',
+    async (batch) => {
+      let elapsed = 0;
+      let probe = 0;
+      const stats = await measure(
+        () => {
+          elapsed += elapsed < 10e6 ? 1_000 : 50_000;
+        },
+        {
+          ...calibrateClock(() => ++probe * 41),
+          now: () => elapsed,
+          gc: false,
+          batch,
+          min_samples: 20,
+          min_cpu_time: 200e6,
+        }
+      );
+
+      expect(stats.plan!.batch).toBe(batch === true);
+      expect(stats.p50).toBe(50_000);
+      expect(stats.plan!.batch_samples * stats.p50).toBeLessThanOrEqual(2e6);
+      expect(stats.warmup).toBeDefined();
+    }
+  );
+
+  it('keeps a well-sized batch through a single warm-up pause', async () => {
+    let elapsed = 0;
+    let probe = 0;
+    const stats = await measure(
+      () => {
+        if (elapsed === 90e6) elapsed += 23e6;
+        elapsed += 1_000;
+      },
+      {
+        ...calibrateClock(() => ++probe * 20_000),
+        now: () => Math.floor(elapsed / 20_000) * 20_000,
+        gc: false,
+        warmup_time: 200e6,
+        warmup_settle: 100e6,
+        min_samples: 20,
+        min_cpu_time: 0,
+      }
+    );
+    expect(stats.warmup).toBeDefined();
+    expect(stats.samples).toEqual(Array(20).fill(1_000));
+    expect(stats.clockFloor).toBeUndefined();
+  });
+
+  it.each([5, 7, 15])(
+    'corrects a batch that exhausts warm-up after a slowdown at %i ms',
+    async (ms) => {
+      let elapsed = 0;
+      let probe = 0;
+      const stats = await measure(
+        () => {
+          elapsed += elapsed < ms * 1e6 ? 1_000 : 1e6;
+        },
+        {
+          ...calibrateClock(() => ++probe * 41),
+          now: () => elapsed,
+          gc: false,
+          min_samples: 20,
+          min_cpu_time: 200e6,
+        }
+      );
+      expect(stats.plan!.batch).toBe(false);
+      expect(stats.samples).toEqual(Array(200).fill(1e6));
+      expect(stats.unsettled).toBe(true);
+    }
+  );
+
   it('times threshold workloads individually on a fine clock', async () => {
     let probe = 0;
     const clock = calibrateClock(() => ++probe * 40);

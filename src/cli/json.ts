@@ -1,3 +1,4 @@
+import { steadyState } from '../bench/diagnostics.ts';
 import type { GcStats, Inspection } from '../bench/types.ts';
 import { type CompareResult, compareFailed } from '../compare.ts';
 import type { LabsConfig } from '../config.ts';
@@ -73,6 +74,8 @@ export function runJson(result: SavedResult, config: LabsConfig, saved: boolean)
               : null,
             heapBytes: stats?.heap ?? null,
             warmup: stats?.warmup ?? null,
+            steadyState: stats ? steadyState(stats) : null,
+            timingShift: stats?.timingShift ?? null,
             optimization: stats?.optimization ?? null,
             vramBytes: stats?.vram ?? null,
             gc: stats?.gc && 'total' in stats.gc ? gcJson(stats.gc) : null,
@@ -122,11 +125,8 @@ export function inspectJson(
   };
 }
 
-/**
- * The judged view of a comparison. A neutral bench whose resolution is coarser than
- * minDelta is inconclusive, since a real change of that size could have been missed.
- */
-export function compareJson(result: CompareResult, config: LabsConfig) {
+/** The same estimates and verdicts used by the terminal and CI. */
+export function compareJson(result: CompareResult, _config: LabsConfig) {
   return {
     baseline: result.baselineName,
     candidate: result.candidateName,
@@ -135,11 +135,10 @@ export function compareJson(result: CompareResult, config: LabsConfig) {
     benches: result.benches.map((bench) => {
       const key = { file: bench.key.file, group: bench.key.group, name: bench.key.name };
       if (bench.kind === 'eligible') {
-        const inconclusive =
-          bench.verdict === 'neutral' && bench.comparisonResolution > config.minDelta;
         return {
           ...key,
-          verdict: inconclusive ? 'inconclusive' : bench.verdict,
+          verdict: bench.verdict,
+          ...(bench.warnings ? { warnings: bench.warnings } : {}),
           change: bench.hl,
           ci: [bench.ciLow, bench.ciHigh],
           p: bench.p,
