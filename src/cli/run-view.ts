@@ -1,9 +1,4 @@
-import {
-  isLikelyOptimizedOut,
-  samplingTiers,
-  samplingWarning,
-  steadyState,
-} from '../bench/diagnostics.ts';
+import { isLikelyOptimizedOut, samplingTiers, samplingWarning } from '../bench/diagnostics.ts';
 import * as histogramFmt from '../bench/format/histogram.ts';
 import { formatGcColumns } from '../bench/format/gc.ts';
 import { optimizationRows } from '../bench/format/optimization.ts';
@@ -152,7 +147,12 @@ function entries(result: SavedResult, config: LabsConfig): RunEntry[] {
         );
         const summary =
           problem === 'late-optimization' || problem === 'tier-drop'
-            ? message.split(' ✦ ').slice(1).join(' ✦ ')
+            ? [
+                problem === 'late-optimization'
+                  ? 'optimized mid-run'
+                  : 'optimization dropped mid-run',
+                ...message.split(' ✦ ').slice(1),
+              ].join(' ✦ ')
             : message;
         return {
           file: file.file,
@@ -241,27 +241,6 @@ function consistency(
   canvas.put(y + 3, x + half, duration(high), GRAY, width - half, true);
 }
 
-function timingHeading(stats: SavedBenchmarkRun['stats'], width: number) {
-  const parts: Array<{ text: string; color: string }> = [];
-  if (stats?.timingShift !== undefined) {
-    parts.push({ text: steadyState(stats) ? 'steady state' : 'observed', color: GRAY });
-  }
-  const tiers = samplingTiers(stats?.optimization);
-  if (tiers.length) parts.push({ text: width < 50 ? 'entry' : 'entry tier', color: GRAY });
-  for (const label of tiers.length > 1 ? ['Mixed'] : tiers)
-    parts.push({
-      text: label,
-      color:
-        label === 'Mixed' ||
-        label.includes(' → ') ||
-        label.includes('deopt') ||
-        (stats?.optimization?.target === 'TurboFan' && label.split(' ')[0] !== 'TurboFan')
-          ? YELLOW
-          : CYAN,
-    });
-  return parts;
-}
-
 function details(entry: RunEntry | undefined, width: number, state: TerminalViewState): string[] {
   const colors = state.colors !== false;
   const canvas = new TerminalCanvas(width);
@@ -272,34 +251,33 @@ function details(entry: RunEntry | undefined, width: number, state: TerminalView
   const stats = entry.run.error === undefined ? entry.run.stats : undefined;
   const badge = clockBadge(stats?.kind === 'gpu');
   const title = `${entry.symbol} ${badge.text} ${entry.name}`;
-  const metrics = timingHeading(stats, width);
-  const summaryWidth = textWidth(metrics.map(({ text }) => text).join('  '));
-  const inlineSummary =
-    summaryWidth > 0 && summaryWidth + 2 + Math.min(textWidth(title), 16) <= width;
-  canvas.put(0, 0, title, BOLD, inlineSummary ? width - summaryWidth - 2 : width);
+  const tiers = samplingTiers(stats?.optimization);
+  const tier = tiers.length > 1 ? 'Mixed tiers' : tiers[0];
+  const tierWidth = tier ? textWidth(tier) : 0;
+  const inlineTier = tierWidth + 2 + Math.min(textWidth(title), 16) <= width;
+  canvas.put(0, 0, title, BOLD, tier && inlineTier ? width - tierWidth - 2 : width);
   canvas.put(0, 0, entry.symbol, entry.color, 1);
   canvas.put(0, 2, badge.text, badge.style, 5);
   let y = 1;
-  if (summaryWidth > width) {
-    for (const { text, color } of metrics) canvas.put(y++, 0, text, color, width, true);
-  } else if (metrics.length) {
-    const row = inlineSummary ? 0 : y++;
-    let x = width - summaryWidth;
-    for (const { text, color } of metrics) {
-      canvas.put(row, x, text, color);
-      x += textWidth(text) + 2;
-    }
+  if (tier) {
+    const warn =
+      tiers.length > 1 ||
+      tier.includes(' → ') ||
+      tier.includes('deopt') ||
+      (stats?.optimization?.target === 'TurboFan' && tier !== 'TurboFan');
+    canvas.put(inlineTier ? 0 : y++, 0, tier, warn ? YELLOW : CYAN, width, true);
   }
   const advice = entry.advice ? ` ✦ ${entry.advice}` : '';
   if (textWidth(entry.message + advice) <= width) {
     canvas.put(y, 0, entry.message, entry.color);
     canvas.put(y++, textWidth(entry.message), advice, GRAY);
   } else {
-    for (const message of wrapText(entry.message, width)) canvas.put(y++, 0, message, entry.color);
+    for (const message of entry.message.split(' ✦ ')) {
+      for (const line of wrapText(message, width)) canvas.put(y++, 0, line, entry.color);
+    }
     for (const line of wrapText(advice.trim(), width)) canvas.put(y++, 0, line, GRAY);
   }
   if (!stats) return canvas.lines(colors);
-  y++;
   const range = (
     value: { min: number; max: number } | undefined,
     format: (value: number) => string
@@ -414,8 +392,7 @@ function details(entry: RunEntry | undefined, width: number, state: TerminalView
   }
   if (stats.optimization && !stats.optimization.mode) {
     y++;
-    const { kind, plan, optimization } = stats;
-    for (const { label, value } of optimizationRows({ kind, plan, optimization })) {
+    for (const { label, value } of optimizationRows(stats)) {
       for (const line of wrapText(`${label.padEnd(12)}${value}`, width)) {
         canvas.put(y++, 0, line, GRAY);
       }

@@ -145,8 +145,8 @@ export function samplingWarnings(stats?: Timing & Pick<Stats, 'kind' | 'varyingO
   }
   const tier = optimizationWarning(stats.optimization);
   if (tier) warnings.push(tier);
-  if (stats.unsettled) {
-    const blocks = stats.warmup?.blocks;
+  const blocks = stats.warmup?.blocks;
+  if (stats.unsettled || (blocks && blocks.settled < blocks.total)) {
     warnings.push({
       problem: 'unsettled',
       message: blocks
