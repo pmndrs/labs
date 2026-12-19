@@ -173,7 +173,7 @@ export function renderProgress(
 
   for (const file of progress.files) {
     if (file.state === 'waiting') {
-      body.push((canvas, y) => canvas.put(y, 1, `· ${file.name}`, DARK_GRAY));
+      body.push((canvas, y) => canvas.put(y, 1, `✦ ${file.name}`, DARK_GRAY));
       continue;
     }
     const elapsed = seconds((file.ended ?? view.now) - (file.started ?? view.now));
@@ -220,7 +220,7 @@ export function renderProgress(
       const x = 3;
       if (bench.running) focus = body.length;
       const done = file.blocks - blocksLeft(bench, file.blocks);
-      const symbol = bench.error !== undefined ? '✗' : bench.running ? tick : done ? ' ' : '·';
+      const symbol = bench.error !== undefined ? '✗' : bench.running ? tick : done ? ' ' : '✦';
       const color = bench.error !== undefined ? RED : bench.running ? CYAN : DARK_GRAY;
       const value =
         bench.cases > 1

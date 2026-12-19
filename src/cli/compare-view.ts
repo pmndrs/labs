@@ -1,4 +1,5 @@
-import { formatGcCost, formatGcEvents, formatGcSpike, gcLabel } from '../bench/format/gc.ts';
+import { formatGcColumns, gcLabel, type GcColumn } from '../bench/format/gc.ts';
+import type { GcStats } from '../bench/types.ts';
 import type { BenchResult, CompareResult, EligibleBench } from '../compare.ts';
 import type { LabsConfig } from '../config.ts';
 import { renderDistributions } from '../histogram.ts';
@@ -20,7 +21,7 @@ import type {
   TerminalViewState as CompareViewState,
   TerminalFrame as CompareFrame,
 } from './screen.ts';
-import { TerminalCanvas, terminalText, textWidth, wrapMetrics, wrapText } from './terminal.ts';
+import { TerminalCanvas, terminalText, textWidth, wrapWarnings, wrapText } from './terminal.ts';
 import { runtimeLabel } from './utils.ts';
 
 function style(bench: BenchResult): { symbol: string; color: string; label: string } {
@@ -33,8 +34,8 @@ function style(bench: BenchResult): { symbol: string; color: string; label: stri
   }
   if (bench.kind === 'changed') return { symbol: '✗', color: RED, label: 'output changed' };
   if (bench.kind === 'failed') return { symbol: '✗', color: RED, label: 'failed' };
-  if (bench.kind === 'skipped') return { symbol: '·', color: YELLOW, label: 'skipped' };
-  return { symbol: '·', color: GRAY, label: bench.presentIn === 'candidate' ? 'new' : 'removed' };
+  if (bench.kind === 'skipped') return { symbol: '✦', color: YELLOW, label: 'skipped' };
+  return { symbol: '✦', color: GRAY, label: bench.presentIn === 'candidate' ? 'new' : 'removed' };
 }
 
 function name(bench: BenchResult): string {
@@ -47,8 +48,9 @@ function pValue(p: number): string {
 
 function change(delta: number | null | undefined): string {
   if (delta == null || !Number.isFinite(delta)) return '—';
-  if (delta === 0) return '—';
-  return `${delta < 0 ? '▲' : '▼'} ${formatDelta(delta)}`;
+  const value = formatDelta(delta);
+  if (value === '0.0%') return '—';
+  return `${delta < 0 ? '▲' : '▼'} ${value}`;
 }
 
 function bytes(value: number): string {
@@ -112,6 +114,10 @@ function spread(
   width: number
 ): void {
   canvas.put(y, x, `spread ✦ ${Number(((1 - config.alpha) * 100).toFixed(1))}% ci`, GRAY, width);
+  if (bench.comparisonResolution > config.minDelta) {
+    const percent = (bench.comparisonResolution * 100).toFixed(0);
+    canvas.put(y + 1, x, `⚠ resolution ~±${percent}%`, YELLOW, width);
+  }
   const extents = result.benches
     .flatMap((item) => (item.kind === 'eligible' ? [item.ciLow, item.ciHigh, item.hl] : []))
     .filter(Number.isFinite);
@@ -157,84 +163,133 @@ function spread(
 
 function measurements(canvas: TerminalCanvas, bench: EligibleBench, y: number): number {
   const width = canvas.width;
-  const values = [
-    {
-      label: 'median',
-      base: formatNs(bench.baselineP50),
-      cand: formatNs(bench.candidateP50),
-      delta: formatDelta(bench.deltaP50),
-    },
-    {
-      label: 'p99',
-      base: formatNs(bench.baselineP99),
-      cand: formatNs(bench.candidateP99),
-      delta: change(bench.deltaP99),
-    },
-    {
-      label: gcLabel(bench.gc?.candidateStats, bench.gc?.observed ? 'perIteration' : undefined),
-      base: bench.gc ? formatNs(bench.gc.baseline) : '—',
-      cand: bench.gc ? formatNs(bench.gc.candidate) : '—',
-      delta: change(bench.gc?.delta),
-    },
-    {
-      label: bench.heap?.source === 'replay' ? 'heap replay' : 'heap',
-      base: bench.heap ? bytes(bench.heap.baseline) : '—',
-      cand: bench.heap ? bytes(bench.heap.candidate) : '—',
-      delta: change(bench.heap?.delta),
-    },
+  const { gc, heap } = bench;
+  const base = gc?.baselineStats;
+  const cand = gc?.candidateStats;
+  const hasEvents = (stats: GcStats) => stats.count || stats.boundaryUncertain;
+
+  function metric(heading: string, baseline: string, candidate: string, delta: string) {
+    return {
+      heading,
+      delta,
+      baseline: { value: baseline, detail: '' },
+      candidate: { value: candidate, detail: '' },
+    };
+  }
+  function collection(column: GcColumn, stats: GcStats) {
+    if (!hasEvents(stats)) return { value: column.value, detail: '' };
+    return {
+      value: column.qualifier ? `${column.qualifier} ${column.value}` : column.value,
+      detail: column.detail,
+    };
+  }
+  const cost = (ns: number) => (ns === 0 ? '0 ns' : formatNs(ns));
+  const columns = [
+    metric(
+      'median',
+      formatNs(bench.baselineP50),
+      formatNs(bench.candidateP50),
+      formatDelta(bench.deltaP50)
+    ),
+    metric('p99', formatNs(bench.baselineP99), formatNs(bench.candidateP99), change(bench.deltaP99)),
   ];
-  const total = '\x1b[48;5;236m' + WHITE;
-  if (width >= 71) {
-    const graphWidth = Math.min(24, Math.floor((width - 3) / 2) - 23, width - 65);
-    const columns = [
-      { x: 10, width: 11 },
-      { x: width - 40, width: 11 },
-      { x: width - 28, width: 11 },
-      { x: width - 16, width: 16 },
-    ];
-    const graphs = renderDistributions(bench.baselineSamples, bench.candidateSamples, graphWidth);
-    canvas.fill(y + 3, total);
-    values.forEach((value, index) => {
-      const col = columns[index];
-      canvas.put(y, col.x, value.label, GRAY, col.width, true);
-      canvas.put(y + 1, col.x, value.base, '', col.width, true);
-      canvas.put(y + 2, col.x, value.cand, '', col.width, true);
-      canvas.put(y + 3, col.x, value.delta, WHITE, col.width, true);
-    });
-    canvas.put(y + 1, 0, 'baseline', CYAN, 9);
-    canvas.put(y + 2, 0, 'candidate', MAGENTA, 9);
-    canvas.put(y + 1, 23, terminalText(graphs.baseline), CYAN, graphWidth);
-    canvas.put(y + 2, 23, terminalText(graphs.candidate), MAGENTA, graphWidth);
-    return y + 4;
+  if (gc?.observed && base && cand && (hasEvents(base) || hasEvents(cand))) {
+    const before = formatGcColumns(base);
+    const after = formatGcColumns(cand);
+    for (const [index, column] of before.entries()) {
+      columns.push({
+        heading: index ? column.heading : gcLabel(cand, 'perIteration'),
+        baseline: collection(column, base),
+        candidate: collection(after[index], cand),
+        delta: index ? '' : change(gc.delta),
+      });
+    }
+  } else {
+    columns.push(
+      metric(
+        gcLabel(cand, gc?.observed ? 'perIteration' : undefined),
+        gc ? cost(gc.baseline) : '—',
+        gc ? cost(gc.candidate) : '—',
+        change(gc?.delta)
+      )
+    );
   }
-  const graphs = renderDistributions(
-    bench.baselineSamples,
-    bench.candidateSamples,
-    Math.min(24, Math.max(3, width - 24))
+  columns.push(
+    metric(
+      heap?.source === 'replay' ? 'heap replay' : 'heap',
+      heap ? bytes(heap.baseline) : '—',
+      heap ? bytes(heap.candidate) : '—',
+      change(heap?.delta)
+    )
   );
-  for (const [side, label, color, graph] of [
-    ['base', 'baseline', CYAN, graphs.baseline],
-    ['cand', 'candidate', MAGENTA, graphs.candidate],
-  ] as const) {
-    canvas.put(y, 0, label, color, 9);
-    canvas.put(y, 10, values[0][side], '', 12, true);
-    canvas.put(y, 24, terminalText(graph), color);
-    values.slice(1).forEach((value, index) => {
-      const cellWidth = Math.floor(width / 3);
-      const x = index * cellWidth;
-      canvas.put(y + 1, x, value.label, GRAY, cellWidth - 1, true);
-      canvas.put(y + 2, x, value[side], '', cellWidth - 1, true);
-    });
-    y += 3;
+
+  // Keep each measurement aligned across runs. Wrap whole columns on narrow screens.
+  const widths = columns.map(({ heading, baseline, candidate, delta }) =>
+    Math.max(...[heading, baseline.value, candidate.value, delta].map(textWidth))
+  );
+  const total = '\x1b[48;5;236m' + WHITE;
+  for (let first = 0; first < columns.length;) {
+    const positions = new Map<number, number>();
+    let edge = width;
+    const left = first === 0 ? 11 + widths[0] + 8 : 11;
+    if (first === 0) positions.set(0, 11);
+    let end = first || 1;
+    while (end < columns.length && edge - widths[end] >= left) {
+      edge -= widths[end] + 2;
+      end++;
+    }
+    if (!first && end < columns.length && end > 2) end = 2;
+    if (end === first) end++;
+    const start = Math.max(1, first);
+    const remaining = width - left - widths.slice(start, end).reduce((sum, value) => sum + value, 0);
+    const gap = Math.min(5, Math.floor(remaining / Math.max(1, end - start - 1)));
+    let right = width;
+    for (let i = end - 1; i >= start; i--) {
+      right = Math.max(11, right - widths[i]);
+      positions.set(i, right);
+      right -= i === start ? 2 : gap;
+    }
+    const graphX = 11 + widths[0] + 2;
+    const graphs =
+      first === 0
+        ? renderDistributions(
+            bench.baselineSamples,
+            bench.candidateSamples,
+            Math.min(24, right - graphX)
+          )
+        : undefined;
+    for (const [index, x] of positions) {
+      canvas.put(y, x, columns[index].heading, GRAY, Math.min(widths[index], width - x), true);
+    }
+    y++;
+    for (const side of ['baseline', 'candidate'] as const) {
+      const color = side === 'baseline' ? CYAN : MAGENTA;
+      canvas.put(y, 0, side, color);
+      if (graphs) canvas.put(y, graphX, terminalText(graphs[side]), color);
+      let height = 1;
+      let detailRight = width;
+      for (const [index, x] of positions) {
+        const { value, detail } = columns[index][side];
+        const size = Math.min(widths[index], width - x);
+        canvas.put(y, x, value, '', size, true);
+        if (!detail) continue;
+        // Detail rows only hold GC metrics. Let long frequencies use the space to the left.
+        const edge = Math.min(x + size, detailRight);
+        const lines = wrapText(detail, edge);
+        lines.forEach((line, i) => canvas.put(y + i + 1, 0, line, GRAY, edge, true));
+        detailRight = edge - Math.max(...lines.map(textWidth)) - 2;
+        height = Math.max(height, 1 + lines.length);
+      }
+      y += height;
+    }
+    canvas.fill(y, total);
+    for (const [index, x] of positions) {
+      canvas.put(y, x, columns[index].delta, WHITE, Math.min(widths[index], width - x), true);
+    }
+    y++;
+    first = end;
   }
-  canvas.fill(y, total);
-  canvas.fill(y + 1, total);
-  canvas.put(y, 10, values[0].delta, WHITE, 12, true);
-  values.slice(1).forEach((value, index) => {
-    const cellWidth = Math.floor(width / 3);
-    canvas.put(y + 1, index * cellWidth, value.delta, WHITE, cellWidth - 1, true);
-  });
-  return y + 2;
+  return y;
 }
 
 function detailLines(
@@ -242,7 +297,8 @@ function detailLines(
   config: LabsConfig,
   selected: number,
   width: number,
-  colors: boolean
+  colors: boolean,
+  environment: string[]
 ): string[] {
   const bench = result.benches[selected];
   const canvas = new TerminalCanvas(width);
@@ -258,44 +314,22 @@ function detailLines(
       ? `${bench.key.group} › ${name(bench)}`
       : name(bench);
   canvas.put(0, 0, symbol, color);
-  canvas.put(0, 2, title, BOLD, width - textWidth(badge) - 3);
+  let y = 0;
+  for (const line of wrapText(title, width - 2)) canvas.put(y++, 2, line, BOLD);
   if (badge) {
-    canvas.fill(0, '\x1b[48;5;236m' + GRAY, width - textWidth(badge));
-    canvas.put(0, width - textWidth(badge), badge);
+    const row = textWidth(title) + textWidth(badge) + 3 <= width ? 0 : y++;
+    canvas.fill(row, '\x1b[48;5;236m' + GRAY, width - textWidth(badge));
+    canvas.put(row, width - textWidth(badge), badge);
   }
-  let y = 2;
   const note = (text: string, color = GRAY) => {
     for (const line of wrapText(text, width)) canvas.put(y++, 0, line, color);
   };
+  const warnings = bench.kind === 'eligible' ? (bench.warnings ?? []) : [];
+  for (const line of [...environment, ...wrapWarnings(warnings, width)]) {
+    canvas.put(y++, 0, line, YELLOW);
+  }
   if (bench.kind === 'eligible') {
-    y = measurements(canvas, bench, y);
-    for (const warning of bench.warnings ?? []) note(`⚠ ${warning}`, YELLOW);
-    if (bench.gc?.observed) {
-      for (const [side, stats] of [
-        ['baseline', bench.gc.baselineStats],
-        ['candidate', bench.gc.candidateStats],
-      ] as const) {
-        if (!stats) continue;
-        const share = formatGcCost(stats)?.share ?? '—';
-        for (const line of wrapMetrics(
-          `${side} ${stats.durationKind === 'collection' ? 'GC activity' : 'GC'}: ${share} ✦ ${formatGcEvents(stats)}`,
-          width
-        )) {
-          canvas.put(y, 0, line, GRAY);
-          const spike = formatGcSpike(stats);
-          const start = line.indexOf(spike);
-          if (start >= 0 && stats.count && stats.maxKind)
-            canvas.put(
-              y,
-              start + textWidth(spike) - textWidth(stats.maxKind),
-              stats.maxKind,
-              DARK_GRAY,
-              textWidth(stats.maxKind)
-            );
-          y++;
-        }
-      }
-    }
+    y = measurements(canvas, bench, Math.max(2, y));
     canvas.put(y, 0, '─'.repeat(width), DARK_GRAY);
     y++;
     if (width >= 71) {
@@ -309,13 +343,6 @@ function detailLines(
       spread(canvas, bench, result, config, y, 0, width);
       y += 4;
     }
-    if (bench.comparisonResolution > config.minDelta) {
-      y++;
-      note(
-        `⚠ limited resolution ~±${(bench.comparisonResolution * 100).toFixed(0)}%${bench.verdict === 'inconclusive' ? ' · inconclusive' : ''}`,
-        YELLOW
-      );
-    }
   } else if (bench.kind === 'changed') {
     note('output changed', RED);
     note(`baseline ${formatNs(bench.baselineP50)} → candidate ${formatNs(bench.candidateP50)}`);
@@ -326,17 +353,9 @@ function detailLines(
   } else {
     note(
       bench.presentIn === 'candidate'
-        ? 'new in candidate · no baseline result'
-        : 'removed from candidate · baseline only'
+        ? 'new in candidate ✦ no baseline result'
+        : 'removed from candidate ✦ baseline only'
     );
-  }
-  if (textWidth(title) > width - textWidth(badge) - 3) {
-    y++;
-    note(title);
-  }
-  for (const warning of result.environmentWarnings) {
-    y++;
-    note(`⚠ ${warning}`, YELLOW);
   }
   return canvas.lines(colors);
 }
@@ -378,7 +397,7 @@ export function renderCompareView(
   const canvas = new TerminalCanvas(width);
   const selected = Math.max(0, Math.min(result.benches.length - 1, state.selected));
   if (width < 39 || height < 12) {
-    canvas.put(0, 0, 'resize to 40×12 · q exit', GRAY);
+    canvas.put(0, 0, 'resize to 40×12 ✦ q exit', GRAY);
     return {
       lines: [...canvas.lines(colors), ...Array<string>(height - 1).fill('')],
       selected,
@@ -389,30 +408,28 @@ export function renderCompareView(
     };
   }
   const innerWidth = width - 2;
-  const active = result.benches[selected];
-  const observed = active?.kind === 'eligible' && active.gc?.observed;
+  const warnings = wrapWarnings(result.environmentWarnings, innerWidth);
+  // Keep long warnings scrollable on short terminals.
+  const pinned = warnings.length <= height - 8;
+  const header = 1 + (pinned ? warnings.length : 0);
+  const details = detailLines(result, config, selected, innerWidth, colors, pinned ? [] : warnings);
   const detailHeight = Math.min(
-    innerWidth >= 71 ? (observed ? 16 : 12) : observed ? 27 : 21,
-    height - 8
+    details.length + 1,
+    innerWidth >= 71 ? 16 : 24,
+    height - 8,
+    height - header - 4
   );
   const detailTop = height - detailHeight - 1;
-  const pageSize = detailTop - 3;
-  const details = detailLines(result, config, selected, innerWidth, colors);
+  const pageSize = detailTop - header - 2;
   const maxDetailOffset = Math.max(0, details.length - detailHeight + 1);
   const detailOffset = Math.max(0, Math.min(maxDetailOffset, state.detailOffset ?? 0));
   canvas.fill(0, '\x1b[42m' + BLACK, 1, 9);
   canvas.put(0, 1, ' COMPARE ', '', 9);
-  const count = result.environmentWarnings.length;
-  const badge = count
-    ? width >= 60
-      ? ` ⚠ ${count} WARNING${count === 1 ? '' : 'S'} `
-      : ` ⚠ ${count} `
-    : '';
-  if (badge) {
-    canvas.fill(0, '\x1b[43m' + BLACK, 11, textWidth(badge));
-    canvas.put(0, 11, badge, '', textWidth(badge));
+  if (pinned) {
+    for (const [index, line] of warnings.entries())
+      canvas.put(index + 1, 1, line, YELLOW, innerWidth);
   }
-  const runtimeX = badge ? 13 + textWidth(badge) : 12;
+  const runtimeX = 12;
   const runtime = runtimeLabel(result.hardware.runtime);
   canvas.put(0, runtimeX, runtime, GRAY, textWidth(runtime));
   const contextX = runtimeX + textWidth(runtime) + 2;
@@ -439,16 +456,13 @@ export function renderCompareView(
     });
   };
   listRow(
-    1,
+    header,
     innerWidth >= 71
       ? ['benchmark', 'baseline', 'candidate', 'change', 'p']
       : ['benchmark', 'candidate', 'change'],
     [GRAY, GRAY, GRAY, GRAY, GRAY]
   );
   const entries: Array<{ text?: string; color?: string; index?: number }> = [];
-  for (const warning of result.environmentWarnings) {
-    entries.push(...wrapText(`⚠ ${warning}`, innerWidth).map((text) => ({ text, color: YELLOW })));
-  }
   let file = '';
   let group = '';
   result.benches.forEach((bench, index) => {
@@ -471,7 +485,7 @@ export function renderCompareView(
   if (activeRow < listOffset) listOffset = activeRow;
   if (activeRow >= listOffset + pageSize) listOffset = activeRow - pageSize + 1;
   entries.slice(listOffset, listOffset + pageSize).forEach((entry, index) => {
-    const row = index + 2;
+    const row = index + header + 1;
     if (entry.index === undefined) {
       canvas.put(row, 1, entry.text ?? '', entry.color, innerWidth);
       return;

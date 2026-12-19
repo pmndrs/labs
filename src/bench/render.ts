@@ -79,13 +79,13 @@ export function renderReport(
     if (first) {
       first = false;
       if (collection.name) {
-        print(`• ${collection.name}`);
+        print(`✦ ${collection.name}`);
         if (!opts.colors) print('-'.repeat(15 + k_legend) + ' ' + '-'.repeat(31));
         else print(ansi.gray + '-'.repeat(15 + k_legend) + ' ' + '-'.repeat(31) + ansi.reset);
       }
     } else {
       print('');
-      if (collection.name) print(`• ${collection.name}`);
+      if (collection.name) print(`✦ ${collection.name}`);
       if (!opts.colors) print('-'.repeat(15 + k_legend) + ' ' + '-'.repeat(31));
       else print(ansi.gray + '-'.repeat(15 + k_legend) + ' ' + '-'.repeat(31) + ansi.reset);
     }

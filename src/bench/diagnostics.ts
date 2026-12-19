@@ -129,8 +129,8 @@ export function gpuClockShifts(stats: { blocks?: { freqs: number[] } }): number 
   return rates.filter((rate) => rate < top * 0.9).length;
 }
 
-export function samplingWarning(stats?: Timing & Pick<Stats, 'kind' | 'varyingOutput'>) {
-  if (!stats) return;
+export function samplingWarnings(stats?: Timing & Pick<Stats, 'kind' | 'varyingOutput'>) {
+  if (!stats) return [];
   const warnings = [];
   if (stats.varyingOutput) {
     warnings.push({ problem: 'nondeterministic', message: 'results change between runs' } as const);
@@ -167,9 +167,14 @@ export function samplingWarning(stats?: Timing & Pick<Stats, 'kind' | 'varyingOu
       } as const);
     }
   }
+  return warnings;
+}
+
+export function samplingWarning(stats?: Timing & Pick<Stats, 'kind' | 'varyingOutput'>) {
+  const warnings = samplingWarnings(stats);
   if (warnings.length)
     return {
       problem: warnings[0].problem,
-      message: warnings.map((warning) => warning.message).join(' · '),
+      message: warnings.map((warning) => warning.message).join(' ✦ '),
     };
 }

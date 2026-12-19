@@ -524,7 +524,7 @@ bench('across a collection', work);`,
     expect(screen).toContain('460 B of bytecode per call, 920 B in total');
     expect(screen).toContain('Ignition → TurboFan → deopt → TurboFan');
     expect(screen).toMatch(
-      /megamorphic\s+load area\s+5\+\s+shapes\.ts:2:37\s+Square \{ side \} · Circle \{ radius \}/
+      /megamorphic\s+load area\s+5\+\s+shapes\.ts:2:37\s+Square \{ side \} ✦ Circle \{ radius \}/
     );
     expect(screen).toMatch(/time\s+25% of the sampled time/);
     expect(screen).toMatch(/called ✦ 1\s+defined\s+time\s+bytecode\s+tier\s+deopts/);

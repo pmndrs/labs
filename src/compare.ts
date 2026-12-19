@@ -1,4 +1,4 @@
-import { samplingWarning } from './bench/diagnostics.ts';
+import { samplingWarnings } from './bench/diagnostics.ts';
 import { snapshotsDiffer } from './bench/lib/snapshot.ts';
 import {
   formatGcCost,
@@ -219,7 +219,7 @@ function trialRuns(trial: ComparableTrial): Array<IndexEntry & { name: string }>
     samples: Array.isArray(stats?.samples) ? stats.samples : [],
     p99: typeof stats?.p99 === 'number' ? stats.p99 : 0,
     batch: stats?.plan?.batch,
-    warning: samplingWarning(stats)?.message,
+    warnings: samplingWarnings(stats).map((warning) => warning.message),
     ...(Array.isArray(stats?.blocks?.medians) ? { runMedians: stats.blocks.medians } : {}),
     ...(Array.isArray(stats?.blocks?.freqs) ? { calibrationRates: stats.blocks.freqs } : {}),
     ...(stats?.kind === 'gpu' ? { gpu: true } : {}),
@@ -259,7 +259,7 @@ interface IndexEntry {
   samples: number[];
   gpu?: boolean;
   batch?: boolean;
-  warning?: string;
+  warnings: string[];
   runMedians?: number[];
   calibrationRates?: number[];
   gcValue?: number;
@@ -486,8 +486,15 @@ export function compare(
         const baselineMedian = median(baselineRunMedians);
         const candidateMedian = median(candidateRunMedians);
         const warnings: string[] = [];
-        if (base.warning) warnings.push(`baseline · ${base.warning}`);
-        if (run.warning) warnings.push(`candidate · ${run.warning}`);
+        const shared = base.warnings.filter((message) => run.warnings.includes(message));
+        if (shared.length) warnings.push(`both runs ✦ ${shared.join(' ✦ ')}`);
+        for (const [side, entry] of [
+          ['baseline', base],
+          ['candidate', run],
+        ] as const) {
+          const unique = entry.warnings.filter((message) => !shared.includes(message));
+          if (unique.length) warnings.push(`${side} ✦ ${unique.join(' ✦ ')}`);
+        }
         const calibration = calibrationSensitive(base, run, time.verdict, opts);
         if (calibration) warnings.push(calibration);
 
@@ -594,7 +601,7 @@ export function printCompareReport(result: CompareResult, config: LabsConfig): v
   if (result.environmentFailures.length > 0) {
     console.log(`${RED}✖ cannot compare — environment check failed${RESET}`);
     for (const reason of result.environmentFailures) {
-      console.log(`  ${DIM}· ${reason}${RESET}`);
+      console.log(`  ${DIM}✦ ${reason}${RESET}`);
     }
     console.log('');
     return;
@@ -716,7 +723,7 @@ export function printCompareReport(result: CompareResult, config: LabsConfig): v
       if (bench.key.group !== lastGroup) {
         lastGroup = bench.key.group;
         if (lastGroup && lastGroup !== bench.key.name) {
-          console.log(`  • ${lastGroup}`);
+          console.log(`  ✦ ${lastGroup}`);
           console.log(`  ${DARK_GRAY}${'-'.repeat(totalWidth - 2)}${RESET}`);
         }
       }
@@ -756,6 +763,7 @@ export function printCompareReport(result: CompareResult, config: LabsConfig): v
           ` ${neutral ? DIM : WHITE}${formatCI(bench.ciLow, bench.ciHigh).padStart(CI_COL)}${RESET}`
       );
 
+      for (const warning of bench.warnings ?? []) console.log(`    ${YELLOW}⚠ ${warning}${RESET}`);
       const dist = renderDistributions(bench.baselineSamples, bench.candidateSamples, TIME_COL);
       const resolutionMark = hasLimitedResolution
         ? `${' '.repeat(1 + DELTA_COL + 1 + DELTA_COL + 1 + P_COL + 1)}` +
@@ -773,13 +781,12 @@ export function printCompareReport(result: CompareResult, config: LabsConfig): v
       } else {
         console.log(`${distLine}${resolutionMark}`);
       }
-      for (const warning of bench.warnings ?? []) console.log(`    ${YELLOW}⚠ ${warning}${RESET}`);
       if (bench.gc?.observed) {
         for (const [side, stats] of [
           ['baseline', bench.gc.baselineStats],
           ['candidate', bench.gc.candidateStats],
         ] as const) {
-          if (!stats) continue;
+          if (!stats?.count && !stats?.boundaryUncertain) continue;
           const share = formatGcCost(stats)?.share ?? '—';
           const spike = formatGcSpike(stats);
           const events = formatGcEvents(stats);
@@ -823,7 +830,7 @@ export function printCompareReport(result: CompareResult, config: LabsConfig): v
     console.log(`\n${YELLOW}skipped (${skipped.length})${RESET}`);
     for (const b of skipped) {
       const label = truncate(b.key.name || b.key.group || 'anonymous');
-      console.log(`  ${DIM}· ${label}${RESET}  ${YELLOW}${b.reason}${RESET}`);
+      console.log(`  ${DIM}✦ ${label}${RESET}  ${YELLOW}${b.reason}${RESET}`);
     }
   }
 
@@ -836,7 +843,7 @@ export function printCompareReport(result: CompareResult, config: LabsConfig): v
         b.key.group && b.key.group !== b.key.name
           ? `${b.key.group} > ${b.key.name || 'anonymous'}`
           : b.key.name || 'anonymous';
-      console.log(`  ${DIM}· ${label}${RESET}`);
+      console.log(`  ${DIM}✦ ${label}${RESET}`);
     }
   }
 
@@ -847,7 +854,7 @@ export function printCompareReport(result: CompareResult, config: LabsConfig): v
         b.key.group && b.key.group !== b.key.name
           ? `${b.key.group} > ${b.key.name || 'anonymous'}`
           : b.key.name || 'anonymous';
-      console.log(`  ${DIM}· ${label}${RESET}`);
+      console.log(`  ${DIM}✦ ${label}${RESET}`);
     }
   }
 

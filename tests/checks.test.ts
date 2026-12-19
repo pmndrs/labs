@@ -406,6 +406,52 @@ describe('comparing memory', () => {
     return bench;
   };
 
+  function view(result: ReturnType<typeof compare>, columns = 100) {
+    return renderCompareView(result, CONFIG, {
+      columns,
+      rows: 32,
+      selected: 0,
+      colors: false,
+    }).lines.join('\n');
+  }
+
+  it('shows a shared timing warning once by the title and omits empty GC details', () => {
+    const baseline = syntheticResult('a');
+    const candidate = syntheticResult('b');
+    for (const run of [baseline, candidate]) {
+      const stats = run.files[0].benchmarks[0].runs[0].stats!;
+      stats.timingShift = true;
+      stats.gc = {
+        total: 0,
+        max: 0,
+        count: 0,
+        minor: 0,
+        major: 0,
+        incremental: 0,
+        weak: 0,
+        other: 0,
+        elapsed: 1e6,
+        timed: 9e5,
+        iterations: 400,
+      };
+    }
+    const result = compare(baseline, candidate, CONFIG);
+    const screen = view(result);
+    expect(screen.match(/timings shifted during sampling/g)).toHaveLength(1);
+    expect(screen).toMatch(/■ unit.*\n\s*⚠ both runs ✦ timings shifted during sampling/);
+    expect(screen).toContain('gc/iter');
+    expect(screen).toContain('0 ns');
+    expect(screen).not.toContain('none observed');
+    expect(screen).not.toContain('gc max');
+    expect(screen).not.toContain('details 1/');
+    expect(captureReport(result).join('\n')).not.toContain('none observed');
+
+    candidate.files[0].benchmarks[0].runs[0].stats!.unsettled = true;
+    const different = view(compare(baseline, candidate, CONFIG));
+    expect(different.match(/timings shifted during sampling/g)).toHaveLength(1);
+    expect(different).toContain('candidate ✦ warm-up did not establish stable timings');
+  });
+
   it('reports candidate gc and heap medians with their change from the baseline', () => {
     const result = compare(
       syntheticResult('a', { gc: 0, heap: 100 }),
@@ -465,6 +511,14 @@ describe('comparing memory', () => {
     });
     expect(captureReport(result).join('\n')).toContain('baseline GC: 0.10%');
     expect(captureReport(result).join('\n')).toContain('max 1.00 µs');
+    for (const columns of [80, 100]) {
+      const screen = view(result, columns);
+      expect(screen).toContain('gc max');
+      expect(screen).toContain('0.10%');
+      expect(screen).toContain('1 gc / 50 iter');
+      expect(screen).toContain('1.00 µs');
+      expect(screen).not.toContain('baseline GC:');
+    }
   });
 
   it('omits a metric either run did not record', () => {

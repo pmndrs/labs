@@ -21,7 +21,7 @@ export function formatOptimization(
       const value = times.length ? `${formatNs(median(times))} → ${tier}` : tier;
       return groups.size > 1 ? `${value} (${group.length}/${samples.length})` : value;
     })
-    .join(' · ');
+    .join(' ✦ ');
 }
 
 /** Describe verified sampling outcomes and available entry-tier diagnostics. */
@@ -60,7 +60,7 @@ export function optimizationRows(
       workload.some(Boolean) || harness?.some(Boolean) ? 'tier unverified' : 'tier unavailable';
     rows.push({
       label: 'sampling',
-      value: `${mode} · ${formatOptimization(benchmark ?? workload.map(() => null), missing)} at start`,
+      value: `${mode} ✦ ${formatOptimization(benchmark ?? workload.map(() => null), missing)} at start`,
     });
   } else if (stats.optimization) {
     const { workload, harness } = stats.optimization;

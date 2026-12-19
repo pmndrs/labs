@@ -86,7 +86,7 @@ export function runStatus(
   const stats = run.stats;
   if (!stats)
     return {
-      symbol: '·',
+      symbol: '✦',
       problem: 'unmeasured',
       message: 'No measurements available',
       advice: '',
@@ -99,7 +99,7 @@ export function runStatus(
       ? ''
       : `min detectable change ±${Number((resolution * 100).toPrecision(2))}%`;
   const warning = samplingWarning(stats);
-  const detail = warning ? ` · ${warning.message}` : '';
+  const detail = warning ? ` ✦ ${warning.message}` : '';
   if (isLikelyOptimizedOut(stats, trial.gcMode, noop))
     return {
       symbol: '⚠',
@@ -113,7 +113,7 @@ export function runStatus(
       symbol: '⚠',
       problem: warning.problem,
       message:
-        warning.message + (warning.problem === 'unsettled' && precision ? ` · ${precision}` : ''),
+        warning.message + (warning.problem === 'unsettled' && precision ? ` ✦ ${precision}` : ''),
       minDetectableChange: resolution,
       advice: stats.varyingOutput ? 'make the work deterministic' : '',
     };
@@ -152,7 +152,7 @@ function entries(result: SavedResult, config: LabsConfig): RunEntry[] {
         );
         const summary =
           problem === 'late-optimization' || problem === 'tier-drop'
-            ? message.split(' · ').slice(1).join(' · ')
+            ? message.split(' ✦ ').slice(1).join(' ✦ ')
             : message;
         return {
           file: file.file,
@@ -440,7 +440,7 @@ export function renderRunView(
   const selected = Math.max(0, Math.min(benches.length - 1, state.selected));
   const colors = state.colors !== false;
   if (width < 39 || height < 12) {
-    canvas.put(0, 0, 'resize to 40×12 · q exit', GRAY);
+    canvas.put(0, 0, 'resize to 40×12 ✦ q exit', GRAY);
     return {
       lines: [...canvas.lines(colors), ...Array<string>(height - 1).fill('')],
       selected,

@@ -153,7 +153,7 @@ function details(bench: Bench, width: number, colors: boolean): string[] {
         { text: `${access} ${key}`.trim() },
         { text: state === 'megamorphic' ? `${shapes}+` : String(shapes), style: GRAY },
         { text: at, style: GRAY },
-        ...(showLayouts ? [{ text: layouts.join(' · '), style: GRAY }] : []),
+        ...(showLayouts ? [{ text: layouts.join(' ✦ '), style: GRAY }] : []),
       ])
     );
     shown(
@@ -208,7 +208,7 @@ export function renderInspectView(benches: Bench[], state: TerminalViewState): T
   const selected = Math.max(0, Math.min(benches.length - 1, state.selected));
   const colors = state.colors !== false;
   if (width < 39 || height < 12) {
-    canvas.put(0, 0, 'resize to 40×12 · q exit', GRAY);
+    canvas.put(0, 0, 'resize to 40×12 ✦ q exit', GRAY);
     return {
       lines: [...canvas.lines(colors), ...Array<string>(height - 1).fill('')],
       selected,
