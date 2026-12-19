@@ -6,6 +6,7 @@ import {
   frameTest,
   frameTime,
   longFrames,
+  share,
 } from '../bench/format/frames.ts';
 import { gcLabel } from '../bench/format/gc.ts';
 import type { GcStats } from '../bench/types.ts';
@@ -241,7 +242,9 @@ function frameMeasurements(canvas: TerminalCanvas, bench: FrameComparison, y: nu
   const columns = [
     [tail === 'max' ? 'peak' : 'p99', ...summaries.map((s) => frameTime(s[series]![tail]))],
     [loop === 'uncapped' ? 'steps/s' : 'fps', ...summaries.map((s) => frameRate(s, false))],
-    ['long frames', ...summaries.map((s) => longFrames(s) ?? '—')],
+    loop === 'uncapped'
+      ? ['CPU over budget', ...summaries.map((s) => share(s.workOverBudget))]
+      : ['long frames', ...summaries.map((s) => longFrames(s) ?? '—')],
   ];
   measurementRows(canvas, y, '', columns, (width) =>
     frameSparklines(profiles, series, width).map((row) => row.bars)
@@ -272,7 +275,7 @@ function detailLines(
   };
   note(title, BOLD);
   if (bench.kind === 'frames') {
-    const metric = frameMetricLabel(bench.baseline.metric);
+    const metric = frameMetricLabel(bench.baseline);
     const runs = bench.baseline.traces.length;
     const samples = bench.paired
       ? runs + (runs === 1 ? ' pair' : ' pairs')
@@ -352,7 +355,7 @@ export function comparisonSummary(result: CompareResult): string {
   const [bench] = result.benches;
   const summary =
     result.benches.length === 1 && bench.kind === 'frames'
-      ? `${frameMetricLabel(bench.baseline.metric)} ${frameChange(bench)} ✦ ${bench.verdict}`
+      ? `${frameMetricLabel(bench.baseline)} ${frameChange(bench)} ✦ ${bench.verdict}`
       : items.map(({ label, count }) => `${count} ${label}`).join('  ') || 'no benchmarks';
   return items.some(({ label }) => label === result.outcome)
     ? summary
@@ -513,7 +516,7 @@ export function renderCompareView(
     if (frames) {
       const metric =
         bench.kind === 'frames'
-          ? { interval: 'frame', stutter: 'stutter', work: 'CPU', gpu: 'GPU' }[bench.baseline.metric]
+          ? frameMetricLabel(bench.baseline, true)
           : bench.kind === 'eligible' || bench.kind === 'changed'
             ? 'p50'
             : '—';

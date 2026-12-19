@@ -204,18 +204,18 @@ bench flight --runtime chrome --quick --no-save # Preview one replay
 bench flight --runtime chrome --against main    # Compare with main
 ```
 
-Results show FPS, frame time percentiles, long frames, and stutter. The graph overlays CPU time (yellow) and GPU time (magenta, when available) on frame time (cyan). The dashed line marks the frame budget. See the [frame examples](examples/frames).
+Live results show FPS, frame time percentiles, long frames, and stutter. The graph overlays CPU time (yellow) and GPU time (magenta, when available) on frame time (cyan). The dashed line marks the frame budget. See the [frame examples](examples/frames).
 
 <img src="docs/images/frame.png" width="760" alt="Labs frame graph showing a CPU spike near frame 90 that pushes frame time above the 16.67 ms budget despite an average of 60 FPS" />
 
 <details>
 <summary>Frame options</summary>
 
-- **Live** follows the browser’s animation callbacks or runs at 60 Hz in Node.js and Bun. Use `.hz(30)` to set a target. Labs rejects a target if two idle checks show it can’t be paced evenly. Slow replays still get a result and a warning.
-- **Uncapped** runs steps back to back in any runtime with `.hz('uncapped')`. Use `.stepHz(120)` to change the simulation clock and frame budget from 60 Hz.
+- **Live** measures callback cadence. Browsers follow animation callbacks. Node.js and Bun default to 60 Hz. Use `.hz(30)` to set a target. Labs rejects a target if two idle checks show it can’t be paced evenly. Slow replays still get a result and a warning.
+- **Uncapped** runs synchronous CPU steps back to back with `.hz('uncapped')`. Results show steps per second, step times and CPU budget overruns. Use `.stepHz(120)` to change the simulation clock and budget from 60 Hz.
 - **Timing** defaults to `.warmup(60).frames(180)`. `time` and `delta` advance in fixed steps. A stall stretches the measured interval. Every action still runs once.
 - **Inputs** are prepared before timing with `.input((frame, random) => …)`. Frames start at zero and include warm-up. `.seed(1)` controls input and setup randomness. `bench.frames<number>` types both the input callback’s return value and the step’s `input`.
-- **Comparison** defaults to `.metric('stutter')` for time lost to long frames or `.metric('work')` for median CPU time when uncapped. Choose `interval` for average frame time or `gpu` for median GPU time.
+- **Comparison** supports median CPU time (`work`) and average step or frame time (`interval`). Live runs also support `stutter` and median GPU time (`gpu`). The default is `stutter` for live runs and `work` for uncapped runs.
 - **In compare**, use ↑↓ to select a benchmark and ←→ to cycle through its verdicts. Each metric is tested separately. JSON and CI use the configured metric.
 - **Simulation** benchmarks yield a synchronous step. Each step can return `drawCalls` and `memoryBytes`.
 - **WebGPU** uses `await gpu` in setup and the same passes as `bench.gpu`. Pass callbacks receive the frame as their second argument. Use `render(frame)` for a fresh canvas view.
@@ -227,6 +227,7 @@ Results show FPS, frame time percentiles, long frames, and stutter. The graph ov
 - Labs measures CPU work with the runtime clock and GPU passes with timestamp queries.
 - Labs warms up microbenchmarks until typical timings settle. If time runs out first, Labs continues with a warning.
 - Labs replays each action once at a fixed time step. Comparisons require matching arguments, settings, input order and render sizes.
+- Labs measures callback intervals for live frames and CPU steps for uncapped runs. WebGL and WebGPU scenes require live pacing.
 - Labs checks warmed calls against clock resolution, batches fast calls by default and warns when samples are too short.
 - Each block runs in a fresh process with the same sampling plan. Warm-up and heap checks stay outside the timings. Labs keeps every recorded sample, including GC pauses.
 - Labs flags timing shifts, compiler changes and variation in machine speed.

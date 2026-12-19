@@ -109,7 +109,7 @@ describe('GPU benches', () => {
         runtime,
         { ...extra, blocks: 2 },
         `import { bench } from '@pmndrs/labs';
-        bench.frames('canvas', async function* ({gpu}) {
+        async function* canvasScene({gpu}) {
           const device = await gpu;
           const canvas = document.createElement('canvas');
           canvas.width = 1024;
@@ -128,7 +128,9 @@ describe('GPU benches', () => {
             draw() {}
           };
           return drawn;
-        }).frames(5).warmup(2).metric('gpu');
+        }
+        bench.frames('canvas', canvasScene).frames(5).warmup(2).metric('gpu');
+        bench.frames('uncapped', canvasScene).hz('uncapped');
         bench.frames('invalid', async function* ({gpu}) {
           await gpu;
           yield { compute(pass) { pass.dispatchWorkgroups(1) } };
@@ -145,6 +147,10 @@ describe('GPU benches', () => {
       const saved = loadResult(join(project, '.labs'), 'gpu');
       expect(saved.files[0].benchmarks[0].runs[0].stats?.snapshot).toEqual([0, 1, 2, 3, 4, 5, 6]);
       expect(benches[1]).toMatchObject({
+        status: 'failed',
+        message: expect.stringContaining('synchronous CPU step'),
+      });
+      expect(benches[2]).toMatchObject({
         status: 'failed',
         message: expect.stringContaining('WebGPU validation failed'),
       });

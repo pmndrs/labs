@@ -1,3 +1,4 @@
+import { frameMetricIssue } from '../frame-summary.ts';
 import { median, sampleStats } from '../stats.ts';
 import { GcObservation, GcScope } from './lib/gc.ts';
 import { recordPass, webglTimer, type GpuPass, type gpuScope } from './lib/gpu.ts';
@@ -100,6 +101,8 @@ export async function planFrames<Input>(
   const bound = args && argumentDigest(args);
   const browser = typeof window !== 'undefined';
   const loop = target === 'uncapped' ? 'uncapped' : browser ? 'raf' : 'paced';
+  const issue = frameMetricIssue(loop, metric);
+  if (issue) throw new TypeError(issue);
   const native = loop === 'raf' && target === undefined;
   const idleHz = target === 'uncapped' ? undefined : await calibrateFrameRate(browser, target);
   const hz = rate ?? (native ? (frameHz ?? Math.max(1, Math.round(idleHz!))) : 60);
@@ -119,6 +122,12 @@ export async function planFrames<Input>(
   return { profile, steps, idleHz, state: { seed, random: randomSource(seed) } };
 }
 
+export function rejectUncappedGpu(): never {
+  throw new TypeError(
+    "Uncapped runs require a synchronous CPU step. Remove .hz('uncapped') to run a GPU scene."
+  );
+}
+
 async function prepareScene<Input>(
   scene: Scene<Input>,
   profile: FrameProfile,
@@ -132,6 +141,7 @@ async function prepareScene<Input>(
   dispose?(): void;
 }> {
   if (typeof scene === 'function') return { step: scene };
+  if (profile.loop === 'uncapped') rejectUncappedGpu();
   function recordSize(frame: number, width: number, height: number) {
     const sizes = (profile.renderSizes ??= []);
     const last = sizes.at(-1);

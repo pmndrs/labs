@@ -83,7 +83,7 @@ export async function calibrateFrameRate(browser: boolean, target?: number) {
 }
 
 /**
- * Accumulate host time in fixed periods. A late callback presents at most one frame.
+ * Accumulate host time in fixed periods. A late callback runs at most one step.
  * Missed slots stay in the measured gap and never advance the input sequence.
  */
 export function runFrameLoop(profile: FrameProfile, idleHz: number | undefined, tick: () => boolean) {
