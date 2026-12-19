@@ -37,22 +37,22 @@ group('array @stress', () => {
 
 ### Run
 
-Run your benchmarks with the `bench` command.
+Run `npx labs` or `pnpm exec labs` from your project directory.
 
 ```sh
 # Run all benches, save named after the current commit
-bench
+npx labs
 # Or choose another runtime
-bench --runtime chrome # bun | webkit | firefox
+npx labs --runtime chrome # bun | webkit | firefox
 # Or filter by file name and tag
-bench vec3 matrix @mytag
+npx labs vec3 matrix @mytag
 # Or by group or bench name
-bench --filter "normalize"
+npx labs --filter "normalize"
 # Save with a name for easier reading
-bench "@mytag" -n 'v1.0.0'
+npx labs "@mytag" -n 'v1.0.0'
 ```
 
-In an interactive terminal, a live view shows each benchmark's progress while it runs, then a full-screen results view opens. Select a benchmark to inspect its timings, sample distribution, memory use, and run consistency. Quitting prints a short summary. Reopen saved results with `bench list`.
+In an interactive terminal, a live view shows each benchmark's progress while it runs, then a full-screen results view opens. Select a benchmark to inspect its timings, sample distribution, memory use, and run consistency. Quitting prints a short summary. Reopen saved results with `npx labs list`.
 
 <details>
 <summary>Runtime info</summary>
@@ -89,7 +89,7 @@ GC figures exclude warmup and heap diagnostics and do not capture all GC overhea
 Compare against a baseline.
 
 ```sh
-bench compare
+npx labs compare
 ```
 
 Browse the results in a full-screen comparison view. Select a benchmark to see its timings, memory use, run consistency, and confidence interval.
@@ -97,8 +97,8 @@ Browse the results in a full-screen comparison view. Select a benchmark to see i
 Alternatively, compare the working tree against a git revision or another checkout. Labs alternates fresh process blocks between both trees in one session to reduce differences in clock speed, thermals, and background load. Both runs are saved, and the reference is compared against the candidate.
 
 ```sh
-bench --against main
-bench --against ../wt-a --candidate ../wt-b
+npx labs --against main
+npx labs --against ../wt-a --candidate ../wt-b
 ```
 
 Labs checks every case selected on either side. A speed verdict requires one match per side by path under `benchDir`, group and expanded name. Arguments and measurement settings must agree.
@@ -120,13 +120,13 @@ Labs checks every case selected on either side. A speed verdict requires one mat
 
 ### Inspect
 
-Use `bench inspect` on Node.js to see where V8 spends time, which calls it inlines, and where it discards optimized code.
+Use `npx labs inspect` on Node.js to see where V8 spends time, which calls it inlines, and where it discards optimized code.
 
 ```sh
-bench inspect
+npx labs inspect
 ```
 
-Select a benchmark to see findings by file and line. Use `bench inspect --json --bytecode` to share them with an agent.
+Select a benchmark to see findings by file and line. Use `npx labs inspect --json --bytecode` to share them with an agent.
 
 <img src="docs/images/inspect.png" width="760" alt="Labs inspect view showing a TurboFan deoptimization warning, compiler tiers, and four inlined calls for the shape change benchmark" />
 
@@ -170,7 +170,7 @@ bench.gpu('blur', function* ({ device }) {
 Run GPU benches in Chrome or WebKit. CPU and GPU benches can share a file and interleave their blocks.
 
 ```sh
-bench --runtime chrome # or webkit
+npx labs --runtime chrome # or webkit
 ```
 
 Results show time per pass and VRAM use. See the [GPU example](examples/gpu) for a complete suite.
@@ -200,8 +200,8 @@ bench
 ```
 
 ```sh
-bench flight --runtime chrome --quick --no-save # Preview one replay
-bench flight --runtime chrome --against main    # Compare with main
+npx labs flight --runtime chrome --quick --no-save # Preview one replay
+npx labs flight --runtime chrome --against main    # Compare with main
 ```
 
 Live results show FPS, frame time percentiles, long frames, and stutter. The graph overlays CPU time (yellow) and GPU time (magenta, when available) on frame time (cyan). The dashed line marks the frame budget. See the [frame examples](examples/frames).
@@ -279,37 +279,46 @@ bench('append', function* () {
 
 ## API
 
+<details>
+<summary>Upgrading from 0.14</summary>
+
+- Replace `yield { time }` and `yield { manual }` with a function that does the work. For WebGPU, yield a compute or render pass.
+- Record a fresh baseline if Labs cannot verify the arguments or timing source of an older run.
+- With `--fail-on-slower`, incomplete comparisons now exit with code 2.
+
+</details>
+
 ### Commands
 
 ```sh
 # Run benchmarks
-pnpm bench                         # Run all benchmarks and save the result
-pnpm bench vec3 "@stress"          # Filter by file name and tag
-pnpm bench --filter normalize      # Filter by group or benchmark name
-pnpm bench --no-save               # Run without saving
-pnpm bench --quick                 # Preview one block (cannot be a baseline)
+pnpm exec labs                         # Run all benchmarks and save the result
+pnpm exec labs vec3 "@stress"          # Filter by file name and tag
+pnpm exec labs --filter normalize      # Filter by group or benchmark name
+pnpm exec labs --no-save               # Run without saving
+pnpm exec labs --quick                 # Preview one block (cannot be a baseline)
 
 # Set a baseline
-pnpm bench --baseline -n before    # Run and save a new baseline
-pnpm bench baseline before         # Set a saved result as the baseline
-pnpm bench baseline                # Choose a baseline interactively
+pnpm exec labs --baseline -n before    # Run and save a new baseline
+pnpm exec labs baseline before         # Set a saved result as the baseline
+pnpm exec labs baseline                # Choose a baseline interactively
 
 # Compare runs
-pnpm bench --compare -n after      # Run, save, and compare with the baseline
-pnpm bench compare after           # Compare a saved result with the baseline
-pnpm bench compare before after    # Compare two saved results, baseline first
-pnpm bench compare                 # Pick a result to compare with the baseline
-pnpm bench compare --last          # Reopen the last comparison
-pnpm bench --against main          # Benchmark the working tree against main
+pnpm exec labs --compare -n after      # Run, save, and compare with the baseline
+pnpm exec labs compare after           # Compare a saved result with the baseline
+pnpm exec labs compare before after    # Compare two saved results, baseline first
+pnpm exec labs compare                 # Pick a result to compare with the baseline
+pnpm exec labs compare --last          # Reopen the last comparison
+pnpm exec labs --against main          # Benchmark the working tree against main
 
 # Inspect a benchmark
-pnpm bench inspect --filter normalize  # See how V8 compiled the matching code
+pnpm exec labs inspect --filter normalize  # See how V8 compiled the matching code
 
 # Manage saved results
-pnpm bench list                    # Browse saved results
-pnpm bench delete after            # Delete one result
-pnpm bench prune                   # Delete unstable results while keeping the baseline
-pnpm bench clear                   # Delete all saved results
+pnpm exec labs list                    # Browse saved results
+pnpm exec labs delete after            # Delete one result
+pnpm exec labs prune                   # Delete unstable results while keeping the baseline
+pnpm exec labs clear                   # Delete all saved results
 ```
 
 #### Result storage
@@ -318,10 +327,10 @@ Labs saves results beside the config file. By default, each result is named afte
 
 ```sh
 # Save a named run to .labs/results/trial.json with a description
-pnpm bench -n trial -m "First pass"
+pnpm exec labs -n trial -m "First pass"
 
 # Replace that result on a later run
-pnpm bench -n trial --force
+pnpm exec labs -n trial --force
 ```
 
 #### JSON
@@ -330,10 +339,10 @@ Runs, comparisons, and inspections can write a JSON report to stdout. Other mess
 
 ```sh
 # Save a report with a status for each benchmark
-pnpm --silent bench --json > run.json
+pnpm exec labs --json > run.json
 
 # Compare two saved runs and fail CI on a slowdown
-pnpm --silent bench compare before after --json --fail-on-slower > comparison.json
+pnpm exec labs compare before after --json --fail-on-slower > comparison.json
 ```
 
 Live and saved comparisons share one `outcome` across the terminal, JSON and CI. Precedence runs from `failed` to `slower`, `incomplete` and `passed`. A failure on either side always counts.

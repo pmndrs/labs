@@ -4,16 +4,16 @@ export function usage(): string {
   return `labs runs the benchmarks under benchDir and saves the result.
 
 Usage
-  bench [files...] [options]    Run benches, selected by file name or @tag
-  bench run [files...]          Same as bench
-  bench list                    List saved results
-  bench compare [name] [-l]     Compare a saved result against the baseline
-  bench compare <base> <name>   Compare two saved results
-  bench inspect [files...]      Show what V8 did with each bench, Node only
-  bench baseline [name]         Set the baseline result
-  bench delete <name>           Delete a saved result
-  bench prune                   Remove results recorded on an unstable clock
-  bench clear                   Delete all saved results
+  labs [files...] [options]     Run benches, selected by file name or @tag
+  labs run [files...]           Same as labs
+  labs list                     List saved results
+  labs compare [name] [-l]      Compare a saved result against the baseline
+  labs compare <base> <name>    Compare two saved results
+  labs inspect [files...]       Show what V8 did with each bench, Node only
+  labs baseline [name]          Set the baseline result
+  labs delete <name>            Delete a saved result
+  labs prune                    Remove results recorded on an unstable clock
+  labs clear                    Delete all saved results
 
 Options
   -n, --name <name>             Save under this name
@@ -87,7 +87,7 @@ export function checkOptions(command: string, args: string[]): string[] {
       continue;
     }
     if (!flags.includes(name))
-      error(`Unknown option "${name}" for bench ${command}. Run bench --help for usage`);
+      error(`Unknown option "${name}" for labs ${command}. Run labs --help for usage`);
   }
   return positionals;
 }

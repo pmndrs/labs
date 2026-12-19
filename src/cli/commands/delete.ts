@@ -22,7 +22,7 @@ export async function runDeleteCommand(ctx: CLIContext, name?: string): Promise<
     return;
   }
 
-  if (!isInteractiveTerminal()) error('No result given. Run: bench delete <name>');
+  if (!isInteractiveTerminal()) error('No result given. Run labs delete <name>');
   const baselineName = getBaseline(ctx.labsDir);
   const chosen = await multiselect({
     message: 'Select results to delete',

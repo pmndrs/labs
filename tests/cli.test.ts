@@ -39,14 +39,14 @@ describe('CLI options', () => {
   it('prints usage for --help without a config', () => {
     const output = run('--help');
     expect(output.status).toBe(0);
-    expect(output.stdout).toContain('Usage');
+    expect(output.stdout).toContain('labs [files...] [options]');
     expect(output.stdout).toContain('--against <rev|dir>');
   });
 
   it('rejects an unknown option before running', () => {
     const output = run('--blcoks', '4');
     expect(output.status).toBe(1);
-    expect(output.stderr).toContain('Unknown option "--blcoks" for bench run');
+    expect(output.stderr).toContain('Unknown option "--blcoks" for labs run');
   });
 
   it('takes every positional as a filter token', () => {
@@ -262,6 +262,6 @@ describe('CLI options', () => {
   it('rejects run options on subcommands', () => {
     const output = run('compare', 'v1', '--blocks=4');
     expect(output.status).toBe(1);
-    expect(output.stderr).toContain('Unknown option "--blocks" for bench compare');
+    expect(output.stderr).toContain('Unknown option "--blocks" for labs compare');
   });
 });
