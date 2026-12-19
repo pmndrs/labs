@@ -109,12 +109,12 @@ Labs matches cases by path under `benchDir`, group and expanded name. Arguments 
 <summary>How to read the results</summary>
 
 - **baseline p50** and **candidate p50** show the median time across fresh runs. **change** compares every candidate run with every baseline run. Negative means faster, positive means slower.
-- **faster** and **slower** require a statistically significant change of at least 5% by default. **neutral** means the comparison could resolve a change of interest and found none. **inconclusive** means the measurements leave room for a meaningful change.
+- **faster** and **slower** require a statistically significant change of at least 5% by default. **neutral** means the data support no meaningful change. **inconclusive** means there’s too much uncertainty to decide.
 - **sample times** shows both distributions on the same scale. Cyan is the baseline and magenta is the candidate. Further left means faster.
 - **p99** shows the 99th percentile time. **gc/iter** and **gc max** show GC time per iteration and the longest observed collection. **heap/iter** estimates bytes allocated per iteration.
 - **consistency** plots the median for each fresh run, with baseline above candidate. Larger dots show overlapping runs.
 - **95% CI** shows the uncertainty around the estimated change. The dot marks the estimate. Left of zero means faster, right means slower.
-- **p** measures the evidence for a timing difference. Smaller values give stronger evidence. The default cutoff is 0.05.
+- **p** tests for a difference. For small frame changes, **equivalence p** tests whether the change falls within the threshold. Smaller values give stronger evidence. The default cutoff is 0.05.
 
 </details>
 
@@ -215,7 +215,7 @@ Results show FPS, frame time percentiles, long frames, and stutter. The graph ov
 - **Uncapped** runs steps back to back in any runtime with `.hz('uncapped')`. Use `.stepHz(120)` to change the simulation clock and frame budget from 60 Hz.
 - **Timing** defaults to `.warmup(60).frames(180)`. `time` and `delta` advance in fixed steps. A stall stretches the measured interval. Every action still runs once.
 - **Inputs** are prepared before timing with `.input((frame, random) => …)`. Frames start at zero and include warm-up. `.seed(1)` controls input and setup randomness. `bench.frames<number>` types both the input callback’s return value and the step’s `input`.
-- **Comparison** defaults to `.metric('stutter')` for time lost to long gaps or `.metric('work')` for median step time when uncapped. Choose `interval` for average frame time or `gpu` for median GPU time.
+- **Comparison** defaults to `.metric('stutter')` for time lost to long frames or `.metric('work')` for median CPU time when uncapped. Choose `interval` for average frame time or `gpu` for median GPU time.
 - **In compare**, use ↑↓ to select a benchmark and ←→ to cycle through its verdicts. Each metric is tested separately. JSON and CI use the configured metric.
 - **Simulation** benchmarks yield a synchronous step. Each step can return `drawCalls` and `memoryBytes`.
 - **WebGPU** uses `await gpu` in setup and the same passes as `bench.gpu`. Pass callbacks receive the frame as their second argument. Use `render(frame)` for a fresh canvas view.
@@ -237,7 +237,7 @@ Results show FPS, frame time percentiles, long frames, and stutter. The graph ov
 Labs defaults to eight fresh processes per version, a significance cutoff of `p ≤ 0.05`, and a minimum change of 5%.
 
 - **Microbenchmarks** use a two-sided Mann–Whitney U test on process medians. The Hodges–Lehmann estimator gives the relative change.
-- **Frames** use a two-sided permutation test on the difference in means across replays. `--against` runs matching cases back to back in random order. For stutter, Labs measures change relative to one frame period. A neutral verdict requires evidence that the change fits within the threshold.
+- **Frames** use permutation tests on replay means. `--against` pairs replays in random order. A neutral verdict requires evidence that the change is within the threshold. For stutter, the threshold is a fraction of one frame period.
 
 [Full statistical method](docs/statistical-model.md)
 

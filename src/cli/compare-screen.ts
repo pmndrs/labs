@@ -14,7 +14,7 @@ export async function showCompareReport(result: CompareResult, config: LabsConfi
   }
   await openCompareScreen(result, config);
   console.log(
-    `\ncompare ${terminalText(result.baselineName)} → ${terminalText(result.candidateName)}  ${comparisonSummary(result)} ✦ ${result.outcome}\n`
+    `\ncompare ${terminalText(result.baselineName)} → ${terminalText(result.candidateName)}  ${comparisonSummary(result)}\n`
   );
 }
 

@@ -614,7 +614,7 @@ export function printCompareReport(result: CompareResult, config: LabsConfig): v
   }
 
   if (result.environmentFailures.length > 0) {
-    console.log(`${RED}✖ cannot compare${RESET}`);
+    console.log(`${YELLOW}⚠ ${result.outcome} ✦ cannot compare${RESET}`);
     for (const reason of result.environmentFailures) {
       console.log(`  ${DIM}✦ ${reason}${RESET}`);
     }
@@ -645,7 +645,7 @@ export function printCompareReport(result: CompareResult, config: LabsConfig): v
   );
 
   if (result.benches.length === 0) {
-    console.log(`${DIM}No benchmarks to compare${RESET}`);
+    console.log(`${DIM}${result.outcome} ✦ no benchmarks to compare${RESET}`);
     return;
   }
 
@@ -836,7 +836,7 @@ export function printCompareReport(result: CompareResult, config: LabsConfig): v
   if (failed.length > 0) {
     console.log(`\n${RED}failed (${failed.length})${RESET}`);
     for (const b of failed) {
-      const label = truncate(b.key.name || b.key.group || 'anonymous');
+      const label = labelFor(b.key);
       const how = b.check ? 'check failed' : 'error';
       console.log(`  ${RED}✗${RESET} ${label}  ${RED}${how}:${RESET} ${DIM}${b.message}${RESET}`);
     }
@@ -847,7 +847,7 @@ export function printCompareReport(result: CompareResult, config: LabsConfig): v
   if (skipped.length > 0) {
     console.log(`\n${YELLOW}skipped (${skipped.length})${RESET}`);
     for (const b of skipped) {
-      const label = truncate(b.key.name || b.key.group || 'anonymous');
+      const label = labelFor(b.key);
       console.log(`  ${DIM}✦ ${label}${RESET}  ${YELLOW}${b.reason}${RESET}`);
     }
   }

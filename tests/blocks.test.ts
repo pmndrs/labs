@@ -114,7 +114,7 @@ describe('comparing blocked results', () => {
       expect(bench.p).toBeGreaterThan(0.05);
       expect(bench.verdict).toBe('inconclusive');
     }
-    expect(comparisonSummary(result)).toBe('1 inconclusive');
+    expect(comparisonSummary(result)).toBe('1 inconclusive ✦ incomplete');
     expect(compareJson(result).benches[0].verdict).toBe('inconclusive');
   });
 

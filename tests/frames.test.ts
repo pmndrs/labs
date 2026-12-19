@@ -5,7 +5,7 @@ import { describe, it, expect, expectTypeOf, vi } from 'vitest';
 import { bench, defineConfig, type FrameProfile } from '../src/index.ts';
 import { compare, comparisonExitCode } from '../src/compare.ts';
 import { compareJson, runJson } from '../src/cli/json.ts';
-import { renderCompareView } from '../src/cli/compare-view.ts';
+import { comparisonSummary, renderCompareView } from '../src/cli/compare-view.ts';
 import { openCompareScreen } from '../src/cli/compare-screen.ts';
 import { renderRunView } from '../src/cli/run-view.ts';
 import { frameStats } from '../src/bench/frames.ts';
@@ -445,6 +445,7 @@ describe('frame replay', () => {
       differenceMs: expect.closeTo(52 - 1000 / 60),
     });
     expect(comparisonExitCode(comparison, true)).toBe(1);
+    expect(comparisonSummary(comparison)).toBe('stutter per run +35.33 ms ✦ slower');
     const view = renderCompareView(comparison, config, {
       columns: 100,
       rows: 12,
@@ -471,6 +472,8 @@ describe('frame replay', () => {
         trace.workMs.fill(data === a ? 3 : 1.5);
       }
       const partial = profile(recording('partial'));
+      partial.traces[data === a ? 0 : 1].intervalMs[90] = 52;
+      partial.traces[0].cpuRate = data === a ? 1 : 0.75;
       if (data === a) {
         for (const trace of partial.traces) trace.gpuMs = Array(180).fill(1);
       }
@@ -499,7 +502,7 @@ describe('frame replay', () => {
       expect(screen).toMatch(/GPU +1\.00 ms +2\.00 ms +\+100\.0% +slower/);
       input.write('\x1b[C');
       expect(screen).toMatch(/flight +stutter +0\.00 ms +0\.00 ms +0\.00 ms +neutral/);
-      expect(screen).toContain('8 pairs ✦ p 1.000');
+      expect(screen).toContain('8 pairs ✦ equivalence p 0.004');
       input.write('\x1b[C');
       expect(screen).toContain('avg frame time');
       input.write('\x1b[C');
@@ -514,8 +517,12 @@ describe('frame replay', () => {
       expect(screen).toContain('flight ✦ CPU mean of medians');
       input.write('\x1b[B');
       expect(screen).toContain('partial ✦ stutter per run');
+      expect(screen).toContain('too much variation');
+      expect(screen).toContain('CPU calibration varied');
       input.write('\x1b[D');
       expect(screen).toContain('partial ✦ CPU mean of medians');
+      expect(screen).not.toContain('too much variation');
+      expect(screen).toContain('CPU calibration varied');
       input.write('\x1b[A');
       expect(screen).toContain('flight ✦ CPU mean of medians');
     } finally {

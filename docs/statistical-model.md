@@ -47,12 +47,14 @@ Live runs probe idle callbacks before setup. A browser target must divide the ca
 
 `--against` compares CPU calibration within pairs. Independent runs use the range across replays of the same case. Drift above 5% flags instability and preserves the verdict.
 
-One fresh scene contributes one observation. Choose the metric before running. Work and GPU use the replay median. Interval uses elapsed time divided by the number of frames. Stutter sums the time above one target period for each gap of at least 1.5 periods. At 60 Hz this counts gaps of 25 ms or longer. Zero stutter is valid only when every replay has measurable elapsed time. A long gap does not establish a dropped image or its cause.
+One fresh scene contributes one observation. CPU (`work`) and GPU use the replay median. Frame time (`interval`) uses elapsed time divided by the number of frames. Stutter sums the time above one target period for each gap of at least 1.5 periods. At 60 Hz this counts gaps of 25 ms or longer. Zero stutter requires measurable elapsed time in every replay. A long gap does not establish a dropped image or its cause.
+
+Choose the metric before running. The terminal tests each metric separately on the same replays. Only the configured metric determines the reported outcome, JSON and CI exit code.
 
 The estimate is the difference in mean observations. Labs tests its absolute value by swapping labels within randomized pairs or reassigning labels across independent runs. It enumerates up to 65,536 assignments, then uses 65,535 reproducible random assignments plus the observed one.
 
 The margin is `minDelta` times the baseline mean, or one frame period times `minDelta` for stutter. A significant change at or beyond that margin is **faster** or **slower**.
 
-For a smaller estimate, Labs tests both boundaries under a constant additive shift. It adds the margin to candidate observations and tests for a positive difference, then subtracts it and tests for a negative difference. Both one-sided permutation tests must reach `alpha` for **neutral**. JSON reports their larger p-value as `equivalenceP` and the margin as `marginMs`. Too few replays or unresolved differences are **inconclusive**.
+For smaller estimates, Labs tests both boundaries under a constant additive shift. It adds the margin to candidate observations and tests for a positive difference, then subtracts it and tests for a negative difference. Both one-sided tests must reach `alpha` for **neutral**. The terminal shows the larger p-value as **equivalence p**. JSON retains `p`, `equivalenceP` and the margin in `marginMs`. Too few replays or unresolved differences are **inconclusive**.
 
 The graph and percentiles use all recorded frames. The last interval ends at the next callback without advancing the scene. Work measures synchronous elapsed time. Work and frame intervals use the same clock as microbenchmarks. WebGPU uses the same pass timestamps as `bench.gpu`, with one submission per frame and one readback after the replay. [WebGL 2 timer queries](https://registry.khronos.org/webgl/extensions/EXT_disjoint_timer_query_webgl2/) are read back after sampling. Disjoint or unavailable queries cannot support a GPU verdict.

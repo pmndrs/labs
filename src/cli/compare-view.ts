@@ -1,7 +1,9 @@
 import {
   frameChange,
+  frameMetricLabel,
   frameRate,
   frameSparklines,
+  frameTest,
   frameTime,
   longFrames,
 } from '../bench/format/frames.ts';
@@ -270,17 +272,12 @@ function detailLines(
   };
   note(title, BOLD);
   if (bench.kind === 'frames') {
-    const metric = {
-      stutter: 'stutter per run',
-      interval: 'avg frame time',
-      gpu: 'GPU mean of medians',
-      work: 'CPU mean of medians',
-    }[bench.baseline.metric];
+    const metric = frameMetricLabel(bench.baseline.metric);
     const runs = bench.baseline.traces.length;
     const samples = bench.paired
       ? runs + (runs === 1 ? ' pair' : ' pairs')
       : runs + ' + ' + bench.candidate.traces.length + ' independent runs';
-    const test = samples + ' ✦ p ' + pValue(bench.p);
+    const test = samples + ' ✦ ' + frameTest(bench, pValue);
     if (textWidth(title + test) + 2 <= width) canvas.put(0, 0, test, GRAY, width, true);
     else note(test);
     if (width >= 71 && textWidth(title + metric + test) + 5 <= width) {
@@ -351,11 +348,15 @@ function summaryItems(result: CompareResult) {
 }
 
 export function comparisonSummary(result: CompareResult): string {
-  return (
-    summaryItems(result)
-      .map(({ label, count }) => `${count} ${label}`)
-      .join('  ') || 'no benchmarks'
-  );
+  const items = summaryItems(result);
+  const [bench] = result.benches;
+  const summary =
+    result.benches.length === 1 && bench.kind === 'frames'
+      ? `${frameMetricLabel(bench.baseline.metric)} ${frameChange(bench)} ✦ ${bench.verdict}`
+      : items.map(({ label, count }) => `${count} ${label}`).join('  ') || 'no benchmarks';
+  return items.some(({ label }) => label === result.outcome)
+    ? summary
+    : `${summary} ✦ ${result.outcome}`;
 }
 
 /** Render one screen without writing to the terminal or changing comparison results. */

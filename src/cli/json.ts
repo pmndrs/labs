@@ -129,7 +129,14 @@ export function compareJson(result: CompareResult) {
     benches: result.benches.map((bench) => {
       const key = { file: bench.key.file, group: bench.key.group, name: bench.key.name };
       if (bench.kind === 'frames') {
-        const { baseline, candidate, key: _, kind: __, ...comparison } = bench;
+        const {
+          baseline,
+          candidate,
+          key: _key,
+          kind: _kind,
+          replayWarnings: _replayWarnings,
+          ...comparison
+        } = bench;
         return {
           ...key,
           ...comparison,
