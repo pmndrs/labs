@@ -70,10 +70,10 @@ In an interactive terminal, a live view shows each benchmark's progress while it
 <details>
 <summary>How to read the results</summary>
 
-- **⚠ UNSTABLE**: The CPU speed probes taken during the run varied more than 5%, usually from background load, efficiency cores, or throttling. Treat comparisons with other runs carefully. With `--against`, Labs checks drift between paired blocks.
+- **⚠ UNSTABLE** means CPU calibration varied more than 5%. With `--against`, Labs checks drift between paired blocks. The readings alone cannot identify the cause.
 - **✓, ⚠, ✗** indicate a pass, warning, or failure. `results change between runs` means the benchmark returned different outputs across processes. `min detectable change ±N%` estimates the smallest timing change a comparison could detect.
 - **avg, p75, p99**: Average time per iteration and the 75th and 99th percentiles. For batched work, percentiles describe batch averages rather than individual calls.
-- The heading shows sampling tiers and preparation time, using `Mixed` with warning details when outcomes differ. Yellow marks tier changes, detected deoptimization, or missed optimization targets. Detection depends on available runtime diagnostics.
+- **TurboFan**, **Maglev** and similar names show how the engine compiled the benchmark function. An arrow marks a change during sampling. `Mixed tiers` means runs differed. Nested functions can optimize separately.
 - **Histogram**: The fastest 99% of timing samples, with the minimum and upper cutoff below. Cyan marks samples below the average, yellow the average bin, and magenta samples above it.
 - **gc**: Observed GC time per iteration and its share of sampling time, including gaps between calls. Below is average GC event frequency. The share is not an exact GC contribution to `avg`.
 - **gc max**: Longest observed GC event, marked `major` when applicable. Below is the number of major GC events observed.
@@ -106,13 +106,13 @@ bench --against ../wt-a --candidate ../wt-b
 <details>
 <summary>How to read the results</summary>
 
-- **baseline, candidate, Δp50**: Median timings for the reference run and the new run. Δp50 is the percentage change. Negative means faster, positive means slower.
-- **▲ faster, ▼ slower, ■ neutral**: Faster or slower requires a statistically significant change of at least 5% by default. Neutral means no clear change was found, not that the runs are identical.
-- **p**: Smaller values give stronger evidence of a timing difference. The default cutoff is 0.05. This does not measure the size of the change.
-- **Histograms**: Baseline is cyan and candidate is magenta, both on the same time scale. Further left means faster. A wider shape means more variation.
-- **p99, gc/iter, heap**: Tail timing, observed GC time per iteration, and estimated bytes allocated per iteration. The shaded row shows descriptive percentage changes, not statistical verdicts.
-- **consistency**: Each dot is a fresh process's median time, with baseline above candidate. Larger dots show overlapping runs. Tight clusters mean the runs agree.
-- **spread**: The dot shows the estimated change and the line shows its confidence interval. Left of zero means faster, right means slower. A wider interval means more uncertainty. The shaded band marks changes below the configured minimum.
+- **baseline p50** and **candidate p50** show the median time across fresh runs. **change** compares every candidate run with every baseline run. Negative means faster, positive means slower.
+- **faster** and **slower** require a statistically significant change of at least 5% by default. **neutral** means no clear change was found. **inconclusive** means the run could have missed a change of that size.
+- **sample times** shows both distributions on the same scale. Cyan is the baseline and magenta is the candidate. Further left means faster.
+- **p99** shows the 99th percentile time. **gc/iter** and **gc max** show GC time per iteration and the longest observed collection. **heap/iter** estimates bytes allocated per iteration.
+- **consistency** plots the median for each fresh run, with baseline above candidate. Larger dots show overlapping runs.
+- **95% CI** shows the uncertainty around the estimated change. The dot marks the estimate. Left of zero means faster, right means slower.
+- **p** measures the evidence for a timing difference. Smaller values give stronger evidence. The default cutoff is 0.05.
 
 </details>
 
@@ -175,11 +175,12 @@ Results show time per pass and VRAM use. See the [GPU example](examples/gpu) for
 
 ## Guarantees
 
-- Each block of samples runs in a **fresh process**. Benchmarks in the same file take turns to reduce bias from changes in CPU speed.
-- **Warm-up and heap checks stay outside the timings.** Labs keeps every recorded sample, including calls that pause for garbage collection.
-- By default, Labs **times fast calls in batches** to reduce the overhead of reading the clock. When timing calls individually, it warns if the median is too short to measure reliably.
-- Labs warns when **warm-up timings stay unstable** or **recorded outputs differ between processes**. It also flags signs that the engine removed the work or stopped using optimized code during timing.
-- Labs reports **faster** or **slower** only when the change across fresh processes is statistically significant and reaches the configured minimum (5% by default). It flags comparisons where timing variation could hide a change of that size.
+- Labs warms up until typical timings settle, even if individual calls vary. If time runs out first, Labs continues with a warning.
+- Labs checks warmed calls against clock resolution, batches fast calls by default and warns when samples are too short.
+- Each block runs in a fresh process with the same sampling plan. Warm-up and heap checks stay outside the timings. Labs keeps every recorded sample, including GC pauses.
+- Labs flags timing shifts, compiler changes and variation in machine speed.
+- Labs uses every block for the verdict, estimated change and confidence interval. Each block must have a positive, finite median time.
+- Labs gives a verdict for every valid comparison, even when it reports warnings.
 
 ### Statistical model
 

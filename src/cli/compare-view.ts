@@ -1,4 +1,5 @@
-import { formatGcCost, formatGcEvents, formatGcSpike, gcLabel } from '../bench/format/gc.ts';
+import { gcLabel } from '../bench/format/gc.ts';
+import type { GcStats } from '../bench/types.ts';
 import type { BenchResult, CompareResult, EligibleBench } from '../compare.ts';
 import type { LabsConfig } from '../config.ts';
 import { renderDistributions } from '../histogram.ts';
@@ -20,19 +21,17 @@ import type {
   TerminalViewState as CompareViewState,
   TerminalFrame as CompareFrame,
 } from './screen.ts';
-import { TerminalCanvas, terminalText, textWidth, wrapMetrics, wrapText } from './terminal.ts';
+import { TerminalCanvas, terminalText, textWidth, wrapWarnings, wrapText } from './terminal.ts';
 import { runtimeLabel } from './utils.ts';
 
-function style(bench: BenchResult): { symbol: string; color: string; label: string } {
+function style(bench: BenchResult) {
   if (bench.kind === 'eligible') {
-    if (bench.verdict === 'faster') return { symbol: '▲', color: GREEN, label: 'faster' };
-    if (bench.verdict === 'slower') return { symbol: '▼', color: RED, label: 'slower' };
-    return { symbol: '■', color: GRAY, label: 'neutral' };
+    const color = { faster: GREEN, slower: RED, inconclusive: YELLOW, neutral: GRAY };
+    return { label: bench.verdict, color: color[bench.verdict] };
   }
-  if (bench.kind === 'changed') return { symbol: '✗', color: RED, label: 'output changed' };
-  if (bench.kind === 'failed') return { symbol: '✗', color: RED, label: 'failed' };
-  if (bench.kind === 'skipped') return { symbol: '·', color: YELLOW, label: 'skipped' };
-  return { symbol: '·', color: GRAY, label: bench.presentIn === 'candidate' ? 'new' : 'removed' };
+  if (bench.kind === 'missing')
+    return { label: bench.presentIn === 'candidate' ? 'new' : 'removed', color: GRAY };
+  return { label: bench.kind, color: bench.kind === 'skipped' ? YELLOW : RED };
 }
 
 function name(bench: BenchResult): string {
@@ -41,12 +40,6 @@ function name(bench: BenchResult): string {
 
 function pValue(p: number): string {
   return p < 0.001 ? '< 0.001' : p.toFixed(3);
-}
-
-function change(delta: number | null | undefined, symbol?: string): string {
-  if (delta == null || !Number.isFinite(delta)) return '—';
-  if (delta === 0 && !symbol) return '—';
-  return `${symbol ?? (delta < 0 ? '▲' : '▼')} ${formatDelta(delta)}`;
 }
 
 function bytes(value: number): string {
@@ -78,7 +71,8 @@ function consistency(
   const high = Math.ceil((max + span * 0.06) / step) * step;
   const divisor = high >= 1e9 ? 1e9 : high >= 1e6 ? 1e6 : high >= 1e3 ? 1e3 : 1;
   const unit = divisor === 1e9 ? 's' : divisor === 1e6 ? 'ms' : divisor === 1e3 ? 'µs' : 'ns';
-  const label = (value: number) => `${Number((value / divisor).toPrecision(3))} ${unit}`;
+  const digits = Math.max(0, Math.min(10, -Math.round(Math.log10(step / divisor))));
+  const label = (value: number) => `${Number((value / divisor).toFixed(digits))} ${unit}`;
   [base, cand].forEach((medians, side) => {
     const bins = Array<number>(Math.max(1, width - 2)).fill(0);
     for (const value of medians) {
@@ -94,13 +88,12 @@ function consistency(
         canvas.put(y + 1 + side, x + 1 + column, runs === 1 ? '●' : '⬤', side ? MAGENTA : CYAN);
     });
   });
-  canvas.put(y + 2, x, '╞', DARK_GRAY);
-  canvas.put(y + 2, x + width - 1, '╡', DARK_GRAY);
-  canvas.put(y + 3, x, label(low), GRAY, Math.floor(width / 2));
-  canvas.put(y + 3, x + Math.ceil(width / 2), label(high), GRAY, Math.floor(width / 2), true);
+  canvas.put(y + 3, x, '╞' + '─'.repeat(width - 2) + '╡', DARK_GRAY);
+  canvas.put(y + 4, x, label(low), GRAY, Math.floor(width / 2));
+  canvas.put(y + 4, x + Math.ceil(width / 2), label(high), GRAY, Math.floor(width / 2), true);
 }
 
-function spread(
+function confidenceInterval(
   canvas: TerminalCanvas,
   bench: EligibleBench,
   result: CompareResult,
@@ -109,131 +102,107 @@ function spread(
   x: number,
   width: number
 ): void {
-  canvas.put(y, x, `spread ✦ ${Number(((1 - config.alpha) * 100).toFixed(1))}% ci`, GRAY, width);
+  const heading = `${Number(((1 - config.alpha) * 100).toFixed(1))}% CI`;
+  const range = `${formatDelta(bench.ciLow)} to ${formatDelta(bench.ciHigh)}`;
+  const p = `p ${pValue(bench.p)}`;
+  const rangeX = textWidth(heading) + 2;
+  const wrapP = rangeX + textWidth(range) + 2 + textWidth(p) > width;
+  canvas.put(y, x, heading, GRAY);
+  canvas.put(y, x + rangeX, range, WHITE, width - rangeX);
+  canvas.put(y + Number(wrapP), x, p, GRAY, width, true);
+
+  // Keep a shared scale so the interval stays comparable when selecting another benchmark.
   const extents = result.benches
-    .flatMap((item) => (item.kind === 'eligible' ? [item.ciLow, item.ciHigh, item.hl] : []))
+    .flatMap((item) => (item.kind === 'eligible' ? [item.ciLow, item.ciHigh] : []))
     .filter(Number.isFinite);
   const limit = Math.ceil(Math.max(0.05, config.minDelta, ...extents.map(Math.abs)) / 0.05) * 0.05;
-  const column = (value: number) =>
-    Math.max(0, Math.min(width - 1, Math.round(((value + limit) / (limit * 2)) * (width - 1))));
+  const column = (value: number) => Math.round(((value + limit) / (2 * limit)) * (width - 1));
   const low = column(bench.ciLow);
   const high = column(bench.ciHigh);
+  const zero = column(0);
   const { color } = style(bench);
+  const ink = bench.verdict === 'neutral' ? WHITE : color;
+  canvas.put(y + 1, x + zero, '┊', DARK_GRAY);
+  canvas.put(y + 3, x + zero, '┊', DARK_GRAY);
   for (let i = 0; i < width; i++) {
-    const shaded = i >= column(-config.minDelta) && i <= column(config.minDelta);
-    const background = shaded ? '\x1b[48;5;236m' : '';
-    let char =
-      i === column(0)
-        ? '┼'
-        : i === column(-config.minDelta) || i === column(config.minDelta)
-          ? '┊'
-          : '─';
-    let foreground = i === column(0) ? WHITE : DARK_GRAY;
-    if (i >= low && i <= high) {
-      char = i === low ? '╞' : i === high ? '╡' : '━';
-      foreground = color;
-    }
-    if (i === column(bench.hl)) {
-      char = '●';
-      foreground = color;
-    }
-    canvas.put(y + 2, x + i, char, background + foreground);
+    const tick = i === column(-config.minDelta) || i === column(config.minDelta);
+    let char = tick ? '┊' : '─';
+    if (i >= low && i <= high) char = i === low ? '╞' : i === high ? '╡' : '━';
+    if (i === zero) char = '┼';
+    if (i === column(bench.hl)) char = '●';
+    canvas.put(y + 2, x + i, char, i >= low && i <= high ? ink : DARK_GRAY);
   }
-  const lowLabel = formatDelta(bench.ciLow);
-  const highLabel = formatDelta(bench.ciHigh);
-  const lowX = Math.max(
-    0,
-    Math.min(low - textWidth(lowLabel), width - textWidth(lowLabel) - textWidth(highLabel) - 1)
-  );
-  const highX = Math.min(
-    width - textWidth(highLabel),
-    Math.max(high, lowX + textWidth(lowLabel) + 1)
-  );
-  canvas.put(y + 3, x + lowX, lowLabel, color, textWidth(lowLabel));
-  canvas.put(y + 3, x + highX, highLabel, color, textWidth(highLabel));
+  const end = `${Math.round(limit * 100)}%`;
+  canvas.put(y + 4, x, '-' + end, GRAY, zero - 1);
+  canvas.put(y + 4, x + zero, '0', GRAY);
+  canvas.put(y + 4, x, '+' + end, GRAY, width, true);
 }
 
 function measurements(canvas: TerminalCanvas, bench: EligibleBench, y: number): number {
   const width = canvas.width;
-  const { symbol, color } = style(bench);
-  const values = [
-    {
-      label: 'median',
-      base: formatNs(bench.baselineP50),
-      cand: formatNs(bench.candidateP50),
-      delta: change(bench.deltaP50, symbol),
-    },
-    {
-      label: 'p99',
-      base: formatNs(bench.baselineP99),
-      cand: formatNs(bench.candidateP99),
-      delta: change(bench.deltaP99),
-    },
-    {
-      label: gcLabel(bench.gc?.candidateStats, bench.gc?.observed ? 'perIteration' : undefined),
-      base: bench.gc ? formatNs(bench.gc.baseline) : '—',
-      cand: bench.gc ? formatNs(bench.gc.candidate) : '—',
-      delta: change(bench.gc?.delta),
-    },
-    {
-      label: bench.heap?.source === 'replay' ? 'heap replay' : 'heap',
-      base: bench.heap ? bytes(bench.heap.baseline) : '—',
-      cand: bench.heap ? bytes(bench.heap.candidate) : '—',
-      delta: change(bench.heap?.delta),
-    },
+  const { gc, heap } = bench;
+  const base = gc?.baselineStats;
+  const cand = gc?.candidateStats;
+  const cost = (ns: number) => (ns === 0 ? '0 ns' : formatNs(ns));
+  const peak = (stats: GcStats) =>
+    stats.count ? cost(stats.max) : stats.boundaryUncertain ? '—' : '0 ns';
+  const columns = [
+    ['sample times'],
+    ...(width < 71 ? [['p50', formatNs(bench.baselineP50), formatNs(bench.candidateP50)]] : []),
+    ['p99', formatNs(bench.baselineP99), formatNs(bench.candidateP99)],
+    [
+      gcLabel(cand, gc?.observed ? 'perIteration' : undefined),
+      gc ? cost(gc.baseline) : '—',
+      gc ? cost(gc.candidate) : '—',
+    ],
   ];
-  const total = '\x1b[48;5;236m' + WHITE;
-  if (width >= 71) {
-    const graphWidth = Math.min(24, Math.floor((width - 3) / 2) - 23, width - 65);
-    const columns = [
-      { x: 10, width: 11 },
-      { x: width - 40, width: 11 },
-      { x: width - 28, width: 11 },
-      { x: width - 16, width: 16 },
-    ];
-    const graphs = renderDistributions(bench.baselineSamples, bench.candidateSamples, graphWidth);
-    canvas.fill(y + 3, total);
-    values.forEach((value, index) => {
-      const col = columns[index];
-      canvas.put(y, col.x, value.label, GRAY, col.width, true);
-      canvas.put(y + 1, col.x, value.base, '', col.width, true);
-      canvas.put(y + 2, col.x, value.cand, '', col.width, true);
-      canvas.put(y + 3, col.x, value.delta, index === 0 ? color : WHITE, col.width, true);
-    });
-    canvas.put(y + 1, 0, 'baseline', CYAN, 9);
-    canvas.put(y + 2, 0, 'candidate', MAGENTA, 9);
-    canvas.put(y + 1, 23, terminalText(graphs.baseline), CYAN, graphWidth);
-    canvas.put(y + 2, 23, terminalText(graphs.candidate), MAGENTA, graphWidth);
-    return y + 4;
+  if (
+    gc?.observed &&
+    base &&
+    cand &&
+    (base.count || cand.count || base.boundaryUncertain || cand.boundaryUncertain)
+  ) {
+    columns.push([gcLabel(cand, 'max'), peak(base), peak(cand)]);
   }
-  const graphs = renderDistributions(
-    bench.baselineSamples,
-    bench.candidateSamples,
-    Math.min(24, Math.max(3, width - 24))
-  );
-  for (const [side, label, color, graph] of [
-    ['base', 'baseline', CYAN, graphs.baseline],
-    ['cand', 'candidate', MAGENTA, graphs.candidate],
-  ] as const) {
-    canvas.put(y, 0, label, color, 9);
-    canvas.put(y, 10, values[0][side], '', 12, true);
-    canvas.put(y, 24, terminalText(graph), color);
-    values.slice(1).forEach((value, index) => {
-      const cellWidth = Math.floor(width / 3);
-      const x = index * cellWidth;
-      canvas.put(y + 1, x, value.label, GRAY, cellWidth - 1, true);
-      canvas.put(y + 2, x, value[side], '', cellWidth - 1, true);
-    });
+  columns.push([
+    heap?.source === 'replay' ? 'heap replay' : 'heap/iter',
+    heap ? bytes(heap.baseline) : '—',
+    heap ? bytes(heap.candidate) : '—',
+  ]);
+
+  // Keep both runs aligned. Wrap whole columns when the terminal is narrow.
+  const widths = columns.map((column) => Math.max(...column.map(textWidth)));
+  const start = 12;
+  for (let first = 0; first < columns.length;) {
+    let space = width - start - widths[first];
+    let end = first + 1;
+    while (end < columns.length && space >= widths[end] + 2) {
+      space -= widths[end] + 2;
+      end++;
+    }
+    const gaps = end - first - 1;
+    const gap = gaps ? Math.min(5, 2 + Math.floor(space / gaps)) : 0;
+    let edge = width;
+    for (let i = end - 1; i >= Math.max(first, 1); i--) {
+      const size = widths[i];
+      edge -= size;
+      columns[i].forEach((value, row) =>
+        canvas.put(y + row, edge, value, row ? '' : GRAY, size, true)
+      );
+      edge -= gap;
+    }
+    if (first === 0) {
+      const lines = renderDistributions(bench.baselineSamples, bench.candidateSamples, edge - start);
+      canvas.put(y, start, columns[0][0], GRAY);
+      canvas.put(y + 1, start, terminalText(lines.baseline), CYAN);
+      canvas.put(y + 2, start, terminalText(lines.candidate), MAGENTA);
+    }
+    canvas.put(y + 1, 0, 'baseline', CYAN);
+    canvas.put(y + 2, 0, 'candidate', MAGENTA);
     y += 3;
+    first = end;
   }
-  canvas.fill(y, total);
-  canvas.fill(y + 1, total);
-  canvas.put(y, 10, values[0].delta, color, 12, true);
-  values.slice(1).forEach((value, index) => {
-    const cellWidth = Math.floor(width / 3);
-    canvas.put(y + 1, index * cellWidth, value.delta, WHITE, cellWidth - 1, true);
-  });
-  return y + 2;
+  return y;
 }
 
 function detailLines(
@@ -241,7 +210,8 @@ function detailLines(
   config: LabsConfig,
   selected: number,
   width: number,
-  colors: boolean
+  colors: boolean,
+  environment: string[]
 ): string[] {
   const bench = result.benches[selected];
   const canvas = new TerminalCanvas(width);
@@ -249,69 +219,34 @@ function detailLines(
     canvas.put(0, 0, 'no benchmarks to compare', GRAY);
     return canvas.lines(colors);
   }
-  const { symbol, color } = style(bench);
-  const badge = bench.kind === 'eligible' ? ` p ${pValue(bench.p)} ` : '';
   const title =
     bench.key.group && bench.key.group !== name(bench)
       ? `${bench.key.group} › ${name(bench)}`
       : name(bench);
-  canvas.put(0, 0, symbol, color);
-  canvas.put(0, 2, title, BOLD, width - textWidth(badge) - 3);
-  if (badge) {
-    canvas.fill(0, '\x1b[48;5;236m' + GRAY, width - textWidth(badge));
-    canvas.put(0, width - textWidth(badge), badge);
-  }
-  let y = 2;
+  let y = 0;
+  for (const line of wrapText(title, width)) canvas.put(y++, 0, line, BOLD);
   const note = (text: string, color = GRAY) => {
     for (const line of wrapText(text, width)) canvas.put(y++, 0, line, color);
   };
+  const warnings = bench.kind === 'eligible' ? [...(bench.warnings ?? [])] : [];
+  if (bench.kind === 'eligible' && bench.comparisonResolution > config.minDelta) {
+    warnings.push(
+      `min detectable change ±${Number((bench.comparisonResolution * 100).toPrecision(2))}%`
+    );
+  }
+  for (const line of [...environment, ...wrapWarnings(warnings, width)]) {
+    canvas.put(y++, 0, line, YELLOW);
+  }
   if (bench.kind === 'eligible') {
-    y = measurements(canvas, bench, y);
-    if (bench.gc?.observed) {
-      for (const [side, stats] of [
-        ['baseline', bench.gc.baselineStats],
-        ['candidate', bench.gc.candidateStats],
-      ] as const) {
-        if (!stats) continue;
-        const share = formatGcCost(stats)?.share ?? '—';
-        for (const line of wrapMetrics(
-          `${side} ${stats.durationKind === 'collection' ? 'GC activity' : 'GC'}: ${share} ✦ ${formatGcEvents(stats)}`,
-          width
-        )) {
-          canvas.put(y, 0, line, GRAY);
-          const spike = formatGcSpike(stats);
-          const start = line.indexOf(spike);
-          if (start >= 0 && stats.count && stats.maxKind)
-            canvas.put(
-              y,
-              start + textWidth(spike) - textWidth(stats.maxKind),
-              stats.maxKind,
-              DARK_GRAY,
-              textWidth(stats.maxKind)
-            );
-          y++;
-        }
-      }
-    }
-    canvas.put(y, 0, '─'.repeat(width), DARK_GRAY);
-    y++;
+    y = measurements(canvas, bench, y + 1);
+    canvas.put(y++, 0, '─'.repeat(width), DARK_GRAY);
     if (width >= 71) {
       const panelWidth = Math.floor((width - 3) / 2);
-      consistency(canvas, bench, y, 0, panelWidth);
-      spread(canvas, bench, result, config, y, panelWidth + 3, width - panelWidth - 3);
-      y += 4;
+      consistency(canvas, bench, y, 0, panelWidth - 3);
+      confidenceInterval(canvas, bench, result, config, y, panelWidth + 3, width - panelWidth - 3);
     } else {
       consistency(canvas, bench, y, 0, width);
-      y += 5;
-      spread(canvas, bench, result, config, y, 0, width);
-      y += 4;
-    }
-    if (bench.comparisonResolution > config.minDelta) {
-      y++;
-      note(
-        `⚠ limited resolution ~±${(bench.comparisonResolution * 100).toFixed(0)}%${bench.verdict === 'neutral' ? ' · inconclusive' : ''}`,
-        YELLOW
-      );
+      confidenceInterval(canvas, bench, result, config, y + 6, 0, width);
     }
   } else if (bench.kind === 'changed') {
     note('output changed', RED);
@@ -323,17 +258,9 @@ function detailLines(
   } else {
     note(
       bench.presentIn === 'candidate'
-        ? 'new in candidate · no baseline result'
-        : 'removed from candidate · baseline only'
+        ? 'new in candidate ✦ no baseline result'
+        : 'removed from candidate ✦ baseline only'
     );
-  }
-  if (textWidth(title) > width - textWidth(badge) - 3) {
-    y++;
-    note(title);
-  }
-  for (const warning of result.environmentWarnings) {
-    y++;
-    note(`⚠ ${warning}`, YELLOW);
   }
   return canvas.lines(colors);
 }
@@ -344,13 +271,12 @@ export type {
 } from './screen.ts';
 
 function summaryItems(result: CompareResult) {
-  const counts = new Map<string, { label: string; symbol: string; color: string; count: number }>();
+  const counts = new Map<string, { label: string; color: string; count: number }>();
   for (const bench of result.benches) {
-    const appearance = style(bench);
-    const label = bench.kind === 'changed' ? 'changed' : appearance.label;
+    const { label, color } = style(bench);
     const item = counts.get(label);
     if (item) item.count++;
-    else counts.set(label, { ...appearance, label, count: 1 });
+    else counts.set(label, { label, color, count: 1 });
   }
   return [...counts.values()];
 }
@@ -375,7 +301,7 @@ export function renderCompareView(
   const canvas = new TerminalCanvas(width);
   const selected = Math.max(0, Math.min(result.benches.length - 1, state.selected));
   if (width < 39 || height < 12) {
-    canvas.put(0, 0, 'resize to 40×12 · q exit', GRAY);
+    canvas.put(0, 0, 'resize to 40×12 ✦ q exit', GRAY);
     return {
       lines: [...canvas.lines(colors), ...Array<string>(height - 1).fill('')],
       selected,
@@ -386,34 +312,48 @@ export function renderCompareView(
     };
   }
   const innerWidth = width - 2;
-  const active = result.benches[selected];
-  const observed = active?.kind === 'eligible' && active.gc?.observed;
+  const warnings = wrapWarnings(result.environmentWarnings, innerWidth);
+  // Keep long warnings scrollable on short terminals.
+  const pinned = warnings.length <= height - 8;
+  const header = 1 + (pinned ? warnings.length : 0) + Number(height >= 20);
+  const details = detailLines(result, config, selected, innerWidth, colors, pinned ? [] : warnings);
   const detailHeight = Math.min(
-    innerWidth >= 71 ? (observed ? 16 : 12) : observed ? 27 : 21,
-    height - 8
+    details.length + 1,
+    innerWidth >= 71 ? 16 : 24,
+    height - 8,
+    height - header - 4
   );
   const detailTop = height - detailHeight - 1;
-  const pageSize = detailTop - 3;
-  const details = detailLines(result, config, selected, innerWidth, colors);
+  const pageSize = detailTop - header - 2;
   const maxDetailOffset = Math.max(0, details.length - detailHeight + 1);
   const detailOffset = Math.max(0, Math.min(maxDetailOffset, state.detailOffset ?? 0));
   canvas.fill(0, '\x1b[42m' + BLACK, 1, 9);
   canvas.put(0, 1, ' COMPARE ', '', 9);
-  const count = result.environmentWarnings.length;
-  const badge = count
-    ? width >= 60
-      ? ` ⚠ ${count} WARNING${count === 1 ? '' : 'S'} `
-      : ` ⚠ ${count} `
-    : '';
-  if (badge) {
-    canvas.fill(0, '\x1b[43m' + BLACK, 11, textWidth(badge));
-    canvas.put(0, 11, badge, '', textWidth(badge));
+  if (pinned) {
+    for (const [index, line] of warnings.entries())
+      canvas.put(index + 1, 1, line, YELLOW, innerWidth);
   }
-  const runtimeX = badge ? 13 + textWidth(badge) : 12;
   const runtime = runtimeLabel(result.hardware.runtime);
-  canvas.put(0, runtimeX, runtime, GRAY, textWidth(runtime));
-  const contextX = runtimeX + textWidth(runtime) + 2;
-  const namesWidth = width - contextX - 1;
+  let contextX = 12;
+  if (width >= 48) {
+    canvas.put(0, contextX, runtime, GRAY);
+    contextX += textWidth(runtime) + 2;
+  }
+  const summary = summaryItems(result);
+  const summaryWidth = summary.reduce(
+    (n, item) => n + textWidth(`${item.count} ${item.label}`) + 2,
+    -2
+  );
+  const showSummary = summary.length > 0 && width - contextX - summaryWidth >= 22;
+  if (showSummary) {
+    let x = width - 1 - summaryWidth;
+    for (const item of summary) {
+      const text = `${item.count} ${item.label}`;
+      canvas.put(0, x, text, item.color);
+      x += textWidth(text) + 2;
+    }
+  }
+  const namesWidth = width - contextX - 1 - (showSummary ? summaryWidth + 2 : 0);
   const baselineWidth = Math.min(
     textWidth(result.baselineName),
     Math.max(Math.floor((namesWidth - 3) / 2), namesWidth - 3 - textWidth(result.candidateName))
@@ -427,25 +367,31 @@ export function renderCompareView(
     MAGENTA,
     namesWidth - baselineWidth - 3
   );
-  const listColumns = innerWidth >= 71 ? [innerWidth - 41, 11, 11, 7, 8] : [innerWidth - 23, 11, 10];
-  const listRow = (row: number, values: string[], styles: string[]) => {
-    let x = 1;
+  const wide = innerWidth >= 71;
+  const gap = innerWidth >= 86 ? 3 : 1;
+  const listColumns = wide ? [12, 13, 11, 12] : [11, 12];
+  const titleWidth = innerWidth - listColumns.reduce((sum, size) => sum + size + gap, 0);
+  const listRow = (
+    row: number,
+    title: string,
+    values: string[],
+    styles: string[],
+    active = false
+  ) => {
+    canvas.put(row, 1, title, active ? BOLD : '', titleWidth);
+    let x = 1 + titleWidth + gap;
     values.forEach((value, index) => {
-      canvas.put(row, x, value, styles[index] ?? '', listColumns[index], index > 0);
-      x += listColumns[index] + 1;
+      canvas.put(row, x, value, styles[index] + (active ? BOLD : ''), listColumns[index], true);
+      x += listColumns[index] + gap;
     });
   };
   listRow(
-    1,
-    innerWidth >= 71
-      ? ['benchmark', 'baseline', 'candidate', 'Δp50', 'p']
-      : ['benchmark', 'candidate', 'Δp50'],
-    [GRAY, GRAY, GRAY, GRAY, GRAY]
+    header,
+    'benchmark',
+    wide ? ['baseline p50', 'candidate p50', 'change', 'verdict'] : ['change', 'verdict'],
+    wide ? [CYAN, MAGENTA, GRAY, GRAY] : [GRAY, GRAY]
   );
   const entries: Array<{ text?: string; color?: string; index?: number }> = [];
-  for (const warning of result.environmentWarnings) {
-    entries.push(...wrapText(`⚠ ${warning}`, innerWidth).map((text) => ({ text, color: YELLOW })));
-  }
   let file = '';
   let group = '';
   result.benches.forEach((bench, index) => {
@@ -468,64 +414,41 @@ export function renderCompareView(
   if (activeRow < listOffset) listOffset = activeRow;
   if (activeRow >= listOffset + pageSize) listOffset = activeRow - pageSize + 1;
   entries.slice(listOffset, listOffset + pageSize).forEach((entry, index) => {
-    const row = index + 2;
+    const row = index + header + 1;
     if (entry.index === undefined) {
       canvas.put(row, 1, entry.text ?? '', entry.color, innerWidth);
       return;
     }
     const bench = result.benches[entry.index];
-    const { symbol, color, label } = style(bench);
+    const { color, label } = style(bench);
     const active = entry.index === selected;
     if (active) canvas.fill(row, '\x1b[48;5;236m' + WHITE);
-    const title = `${active ? '›' : ' '} ${symbol} ${name(bench)}`;
-    if (bench.kind === 'eligible' || bench.kind === 'changed') {
-      const delta = bench.kind === 'eligible' ? formatDelta(bench.deltaP50) : '—';
-      listRow(
-        row,
-        innerWidth >= 71
-          ? [
-              title,
-              formatNs(bench.baselineP50),
-              formatNs(bench.candidateP50),
-              delta,
-              bench.kind === 'eligible' ? pValue(bench.p) : '—',
-            ]
-          : [title, formatNs(bench.candidateP50), delta],
-        innerWidth >= 71
-          ? [active ? WHITE : '', GRAY, '', color, GRAY]
-          : [active ? WHITE : '', '', color]
-      );
-    } else {
-      listRow(
-        row,
-        innerWidth >= 71 ? [title, '—', '—', label, '—'] : [title, '—', label],
-        innerWidth >= 71 ? ['', GRAY, GRAY, color, GRAY] : ['', GRAY, color]
-      );
-    }
-    canvas.put(row, 3, symbol, color, 1);
+    const title = `${active ? '›' : ' '}${wide ? '   ' : ' '}${name(bench)}`;
+    const delta = bench.kind === 'eligible' ? formatDelta(bench.hl) : '—';
+    const times =
+      bench.kind === 'eligible' || bench.kind === 'changed'
+        ? [formatNs(bench.baselineP50), formatNs(bench.candidateP50)]
+        : ['—', '—'];
+    const ink = active && color === GRAY ? WHITE : color;
+    listRow(
+      row,
+      title,
+      wide ? [...times, delta, label] : [delta, label],
+      wide ? [WHITE, WHITE, ink, ink] : [ink, ink],
+      active
+    );
   });
   canvas.put(detailTop - 1, 1, '━'.repeat(innerWidth), DARK_GRAY);
   const position = `${result.benches.length ? selected + 1 : 0}/${result.benches.length}`;
-  const summary = summaryItems(result);
-  const summaryWidth = textWidth(comparisonSummary(result));
   const keys = maxDetailOffset
-    ? `↑↓ select  [ ] details ${detailOffset + 1}/${maxDetailOffset + 1}`
-    : '↑↓ select  pgup pgdn page';
-  let controls = `${keys}  esc / q exit  ${position}`;
-  if (summaryWidth + textWidth(controls) + 3 > innerWidth) {
-    controls = `↑↓${maxDetailOffset ? '  [ ] details' : ' select'}  q exit  ${position}`;
+    ? `↑↓ select   [ ] details ${detailOffset + 1}/${maxDetailOffset + 1}`
+    : '↑↓ select   pgup pgdn page';
+  let controls = `${keys}   esc / q exit`;
+  if (textWidth(controls) + textWidth(position) + 2 > innerWidth) {
+    controls = `↑↓ select${maxDetailOffset ? '   [ ] details' : ''}   q exit`;
   }
-  const compact = summaryWidth + textWidth(controls) + 3 > innerWidth;
-  if (compact) controls = `↑↓${maxDetailOffset ? ' [ ]' : ''}  q exit  ${position}`;
-  const controlsX = width - textWidth(controls);
-  let summaryX = 1;
-  for (const item of summary) {
-    const text = `${item.count} ${compact ? item.symbol : item.label}`;
-    canvas.put(height - 1, summaryX, text, item.color, controlsX - summaryX - 2);
-    summaryX += textWidth(text) + (compact ? 1 : 2);
-  }
-  if (!summary.length) canvas.put(height - 1, 1, 'no benchmarks', GRAY, controlsX - 3);
-  canvas.put(height - 1, controlsX, controls, GRAY);
+  canvas.put(height - 1, 1, controls, GRAY, innerWidth - textWidth(position) - 2);
+  canvas.put(height - 1, 1, position, GRAY, innerWidth, true);
   const lines = canvas.lines(colors);
   for (let i = 0; i < detailHeight - 1; i++) {
     lines[detailTop + i] = ' ' + (details[detailOffset + i] ?? ' '.repeat(innerWidth));

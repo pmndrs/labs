@@ -70,7 +70,23 @@ function render(result = fixture(), columns = 100, detailOffset = 0, rows = 30, 
 }
 
 describe('run report', () => {
-  it('shows the measured tier and preparation time instead of the early natural probe', () => {
+  it('only calls out timings when they change during sampling', () => {
+    const result = fixture();
+    const stats = result.files[0].benchmarks[0].runs[0].stats!;
+    stats.warmup = { time: 50e6, phase: 'sampling' };
+    stats.timingShift = false;
+    const steady = render(result).lines.join('\n');
+    expect(steady).toMatch(/✓  cpu  create entities *\n *\n +avg/);
+    expect(steady).not.toMatch(/steady state|observed|⚠/);
+    expect(runJson(result, defineConfig({ benchDir: '.' }), true).benches[0].steadyState).toBe(true);
+
+    stats.timingShift = true;
+    const text = render(result).lines.join('\n');
+    expect(text).toMatch(/⚠  cpu  create entities *\n +timings shifted during sampling *\n *\n +avg/);
+    expect(text).not.toMatch(/observed|steady state/);
+  });
+
+  it('shows the measured tier beside the title without routine timing labels', () => {
     const result = fixture();
     const stats = result.files[0].benchmarks[0].runs[0].stats!;
     stats.optimization = {
@@ -81,16 +97,19 @@ describe('run report', () => {
       workload: [],
     };
     stats.warmup = { time: 8e6, phase: 'sampling' };
+    stats.timingShift = false;
     for (const columns of [40, 100]) {
       const text = render(result, columns, 0, 40).lines.join('\n');
-      expect(text).toMatch(/TurboFan *$/m);
+      expect(text).toMatch(/✓  cpu  create entities +TurboFan *$/m);
+      expect(text).not.toMatch(/steady state|observed|entry tier/);
       expect(text).not.toMatch(/Sparkplug|5.00 ms|→|\?|\(\d\/\d\)|sampling|forced|natural/);
     }
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     try {
       replayReport(result, defineConfig({ benchDir: '.' }));
       const report = stripVTControlCharacters(log.mock.calls.flat().join('\n'));
-      expect(report).toMatch(/warmup +TurboFan *$/m);
+      expect(report).toMatch(/tier +TurboFan *$/m);
+      expect(report).not.toMatch(/steady state|observed|entry tier/);
       expect(report).not.toMatch(/Sparkplug|5.00 ms|sampling|forced/);
     } finally {
       log.mockRestore();
@@ -107,7 +126,9 @@ describe('run report', () => {
       workload: [null, null, null],
     };
     const warning = 'Maglev → TurboFan';
-    expect(render(result, 120, 0, 40).lines.join('\n')).toContain(warning);
+    expect(render(result, 120, 0, 40).lines.join('\n')).toMatch(
+      /Maglev → TurboFan *\n +optimized mid-run/
+    );
     expect(runJson(result, defineConfig({ benchDir: '.' }), true).benches[0]).toMatchObject({
       status: 'warning',
       problem: 'late-optimization',
@@ -141,7 +162,7 @@ describe('run report', () => {
         .split('\n')
         .map((line) => line.trim())
         .find((line) => /^[✓⚠]  cpu  create entities/.test(line));
-      expect(heading).toMatch(/Mixed *$/);
+      expect(heading).toMatch(/Mixed tiers *$/);
       expect(heading).not.toMatch(/Maglev|TurboFan|×/);
       expect(text).toContain('Maglev (4/5)  Maglev → TurboFan (1/5)');
       expect(text.indexOf('Maglev (4/5)')).toBeLessThan(text.indexOf('Maglev → TurboFan (1/5)'));
@@ -155,7 +176,7 @@ describe('run report', () => {
     try {
       replayReport(result, defineConfig({ benchDir: '.' }));
       const report = stripVTControlCharacters(log.mock.calls.flat().join('\n'));
-      expect(report).toMatch(/warmup +Mixed *$/m);
+      expect(report).toMatch(/tier +Mixed *$/m);
       expect(report).toContain('⚠ Maglev (4/5)  Maglev → TurboFan (1/5)');
     } finally {
       log.mockRestore();
@@ -269,12 +290,39 @@ describe('run report', () => {
     };
     const text = render(result, 120, 0, 40).lines.join('\n');
     expect(text).toMatch(/^\s*✓  cpu  create entities *$/m);
+  });
+
+  it('warns about partial warmup even without a separate unsettled flag', () => {
+    const result = fixture();
     result.files[0].benchmarks[0].runs[0].stats!.warmup = {
       time: 20e6,
       phase: 'sampling',
       blocks: { settled: 1, total: 3 },
     };
-    expect(render(result, 120, 0, 40).lines.join('\n')).toMatch(/^\s*✓  cpu  create entities *$/m);
+    const partial = render(result, 120, 0, 40).lines.join('\n');
+    expect(partial).toContain('warm-up settled in 1/3 blocks');
+    expect(partial).toContain('⚠  cpu  create entities');
+  });
+
+  it('keeps both warnings readable on a narrow screen when the compiler misses its target', () => {
+    const result = fixture();
+    const stats = result.files[0].benchmarks[0].runs[0].stats!;
+    stats.optimization = {
+      mode: 'prepared',
+      target: 'TurboFan',
+      benchmark: [{ tier: 'Maglev', time: 3e6 }],
+      benchmarkEnd: ['Maglev'],
+      workload: [],
+    };
+    stats.timingShift = true;
+    const text = render(result, 40, 0, 40).lines.join('\n');
+    expect(text).toMatch(
+      /Maglev *\n +TurboFan not reached before sampling *\n +timings shifted during sampling *\n *\n +avg/
+    );
+    const bench = runJson(result, defineConfig({ benchDir: '.' }), true).benches[0];
+    expect(bench.message).toBe(
+      'TurboFan not reached before sampling ✦ timings shifted during sampling'
+    );
   });
 
   it.each([['fn', true, 'fn_gc']] as const)(
@@ -339,7 +387,7 @@ describe('run report', () => {
     {
       name: 'unsettled',
       change: { unsettled: true },
-      line: /timings varied at the end of warm-up.*min detectable change/,
+      line: /warm-up did not establish stable timings.*min detectable change/,
     },
     {
       name: 'nondeterministic',

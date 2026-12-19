@@ -45,22 +45,27 @@ export function wrapText(value: string, width: number): string[] {
   return lines;
 }
 
-/** Keep short metrics together when wrapping a separated report summary. */
-export function wrapMetrics(value: string, width: number): string[] {
+/** Pack short warnings onto one line and indent the rest of a long warning. */
+export function wrapWarnings(warnings: string[], width: number): string[] {
   const lines: string[] = [];
-  let line = '';
-  for (const part of value.split(' ✦ ')) {
-    const joined = line ? `${line} ✦ ${part}` : part;
-    if (textWidth(joined) <= width) {
-      line = joined;
-    } else {
-      if (line) lines.push(line);
-      const wrapped = wrapText(part, width);
-      lines.push(...wrapped.slice(0, -1));
-      line = wrapped.at(-1) ?? '';
+  for (const warning of warnings) {
+    const previous = lines.at(-1);
+    if (previous && textWidth(`${previous} ✦ ${warning}`) <= width) {
+      lines[lines.length - 1] += ` ✦ ${warning}`;
+      continue;
     }
+    let line = '⚠';
+    for (const word of warning.split(/\s+/)) {
+      for (const chunk of wrapText(word, width - 2)) {
+        if (textWidth(line) + 1 + textWidth(chunk) > width) {
+          lines.push(line);
+          line = ' ';
+        }
+        line += ` ${chunk}`;
+      }
+    }
+    lines.push(line);
   }
-  if (line) lines.push(line);
   return lines;
 }
 

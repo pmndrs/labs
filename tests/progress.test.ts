@@ -55,8 +55,8 @@ describe('live progress', () => {
       ],
     });
     const text = renderProgress(progress, view).join('\n');
-    expect(text).toMatch(/· {2}gpu {2}dispatch\s+○○○/);
-    expect(text).toMatch(/· {2}cpu {2}encode\s+○○○/);
+    expect(text).toMatch(/✦ {2}gpu {2}dispatch\s+○○○/);
+    expect(text).toMatch(/✦ {2}cpu {2}encode\s+○○○/);
   });
 
   it('shows each bench with completed blocks and its median so far', () => {
@@ -70,7 +70,7 @@ describe('live progress', () => {
     expect(text).toContain('block 1/3');
     expect(text).toMatch(/create entities\s+●○○\s+575\.00 ns/);
     expect(text).toMatch(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] {2}cpu {2}remove entities\s+○○○/);
-    expect(text).toContain('· scene.bench.ts');
+    expect(text).toContain('✦ scene.bench.ts');
   });
 
   it('estimates the time left from pilot durations once every bench has run once', () => {

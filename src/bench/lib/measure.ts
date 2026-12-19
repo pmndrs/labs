@@ -17,7 +17,7 @@ import {
 import { toSnapshot } from './snapshot.ts';
 import { batchSize, defaults } from './constants.ts';
 import { calibrateClock } from './clock.ts';
-import { createWarmup, isWarmupDone, isWarmupUnsettled, recordWarmup } from './warmup.ts';
+import { createWarmup, isWarmupDone, recordWarmup, samplingShift } from './warmup.ts';
 import { memoryPass } from './memory.ts';
 import { computePass, freshShader, gpuDevice, meterAllocations, renderPass } from './gpu.ts';
 import { GcObservation, GcScope } from './gc.ts';
@@ -51,11 +51,14 @@ function createSamples(maxSamples: number): Float64Array {
  * Sorts the first `count` samples in place and derives the headline stats.
  * The saved samples are copied out as a plain array once, at the boundary.
  */
-function summarizeSamples(samples: Float64Array, count: number) {
-  const sorted = samples.subarray(0, count).sort();
+function summarizeSamples(samples: Float64Array, count: number, tolerance: number) {
+  const sorted = samples.subarray(0, count);
+  const timingShift = samplingShift(sorted, tolerance);
+  sorted.sort();
   let sum = 0;
   for (let i = 0; i < count; i++) sum += sorted[i];
   return {
+    timingShift,
     samples: Array.from(sorted),
     min: sorted[0],
     max: sorted[count - 1],
@@ -248,8 +251,10 @@ export async function benchFn(fn: (...args: any[]) => any, options: any = {}): P
   // Chrome verifies trace coverage with the initial collection. Mark sampling only after warmup.
   const observer = opts.sample_gc && !hasHooks ? await GcObservation.create() : undefined;
   const started = now();
+  const deadline = started + opts.warmup_time;
+  // Reserve most of the budget for the loop that will actually record samples.
   let warmup = createWarmup(
-    started + opts.warmup_time,
+    opts.manual ? deadline : started + opts.warmup_time / 5,
     opts.warmup_samples,
     started + opts.warmup_settle
   );
@@ -346,10 +351,7 @@ export async function benchFn(fn: (...args: any[]) => any, options: any = {}): P
     )
       await warmCalls(warmup.iterations);
     single = warmup.single;
-    // The budget bounds the agreement loop, not the compile, which is a
-    // synchronous millisecond. Jittery workloads spend the whole budget
-    // without agreeing and still deserve the top tier.
-    if (!opts.manual && prepared) {
+    if (!opts.manual && prepared && now() < deadline) {
       // A replayed block makes the calls the pilot made to estimate its batch
       if (!hasHooks && opts.batch_samples && now() < warmup.deadline)
         await warmCalls(batchSize(opts, single));
@@ -371,17 +373,19 @@ export async function benchFn(fn: (...args: any[]) => any, options: any = {}): P
     }
   }
 
-  const batch = !hasHooks && !opts.manual && (opts.batch ?? single <= opts.batch_threshold);
+  const canBatch = !hasHooks && !opts.manual;
+  let batch = canBatch && (opts.batch ?? single <= opts.batch_threshold);
   if (opts.manual) opts.concurrency = 1;
 
   let batchSamples: number = batch ? (opts.batch_samples ?? batchSize(opts, single)) : 0;
   if (batch && batchSamples < 1)
     throw new TypeError('expected at least one iteration per batched sample');
 
-  // Size the final batch from a continuous loop without per-call clock reads.
+  // Estimate the initial batch from a continuous loop without per-call clock reads.
   // Parameter generation requires separate timing.
   if (
     opts.batch_samples === undefined &&
+    opts.warmup_samples > 0 &&
     batch &&
     !params.length &&
     !opts.manual &&
@@ -392,7 +396,10 @@ export async function benchFn(fn: (...args: any[]) => any, options: any = {}): P
       const value = async ? await fn() : fn();
       if (value !== void 0) consume(value);
     }
-    batchSamples = batchSize(opts, (now() - t0) / batchSamples);
+    const end = now();
+    const perCall = (end - t0) / batchSamples;
+    if (end >= deadline && opts.batch === undefined) batch = perCall <= opts.batch_threshold;
+    batchSamples = batch ? batchSize(opts, perCall) : 0;
   }
 
   const call = (concurrency: number, unroll?: number): string => {
@@ -430,11 +437,10 @@ export async function benchFn(fn: (...args: any[]) => any, options: any = {}): P
     ).join('\n');
   };
 
-  // The batch was sized from calls made by this function. Inlined into the
-  // compiled loop the same call can cost a fraction of that, which on a coarse
-  // clock leaves samples too short to time. A pilot whose warm samples fall
-  // below `batch_floor` rebuilds the loop once with a batch sized from them.
-  let resizable = opts.batch_samples === undefined && !params.length;
+  // Bound plan changes within the shared deadline. Replayed plans stay fixed.
+  let adjustments = canBatch && opts.batch_samples === undefined ? 2 : 0;
+  let preparedCalls = 0;
+  const prepareUntil = started + opts.warmup_time * 0.8;
   for (;;) {
     const prepareParams = !params.length
       ? ''
@@ -485,12 +491,8 @@ export async function benchFn(fn: (...args: any[]) => any, options: any = {}): P
     const after = hook('after');
     // Run each sample's hook before the next sample, or after the final tier check.
     const afterSample = after ? `if (_ > 0) ${after}` : '';
-    const warmed =
-      batch &&
-      opts.warmup_samples > 0 &&
-      opts.warmup_time > 0 &&
-      samples.length > 0 &&
-      !opts.$counters;
+    const verify = !opts.manual && opts.warmup_samples > 0 && samples.length > 0 && now() < deadline;
+    const warmed = batch && verify && !opts.$counters;
     let benchmarkEnd: OptimizationTier | null = null;
     let samplingWarmup = warmup;
     const entry = {
@@ -498,7 +500,7 @@ export async function benchFn(fn: (...args: any[]) => any, options: any = {}): P
         return samplingWarmup.deadline;
       },
       // V8 can invalidate the compiled loop if GC clears its warmup call target.
-      settle: undefined as ((duration: number, count: number) => boolean | null) | undefined,
+      settle: undefined as ((count: number, elapsed: number) => boolean | null) | undefined,
       tier: undefined as OptimizationTier | undefined,
       at: 0,
       finish(harnessTier?: OptimizationTier) {
@@ -552,7 +554,7 @@ export async function benchFn(fn: (...args: any[]) => any, options: any = {}): P
       if (atLimit && !$settle) break;
       ${afterSample}
       if (atLimit || ($settle && $now() >= $entry.deadline)) {
-        const settled = $entry.settle(t / _, _);
+        const settled = $entry.settle(_, t);
         if (settled === null) return;
         if (settled) {
           $minSamples = $recordSamples;
@@ -596,7 +598,7 @@ export async function benchFn(fn: (...args: any[]) => any, options: any = {}): P
     ${memoryPass({ heap: !!opts.heap, gc: collect, prepare, body, after, iterations: batch ? batchSamples : 1 })}
 
     return {
-      ...$summarize($samples, _),
+      ...$summarize($samples, _, ${opts.warmup_tolerance}),
       ticks: _ ${!batch ? '' : `* ${batchSamples}`},
       plan: { batch: ${batch}, batch_samples: ${batchSamples}, batch_unroll: ${opts.batch_unroll}, samples: _ },
       ${!opts.heap ? '' : 'heap: $summary(heap),'}
@@ -617,8 +619,7 @@ export async function benchFn(fn: (...args: any[]) => any, options: any = {}): P
     // Natives cannot describe a bound, proxied or built-in function, and the
     // engine reports no tier for one.
     const deopts = optimization?.tier(fn) ? watchDeopts?.(batch ? [fn, loop] : [fn]) : undefined;
-    let warmSamples = opts.warmup_samples;
-
+    // A slow call can fill a window on its own. Short calls share a window.
     const run = (
       warm: boolean,
       minSamples = warm ? opts.warmup_samples : opts.min_samples,
@@ -639,8 +640,8 @@ export async function benchFn(fn: (...args: any[]) => any, options: any = {}): P
         observation,
         samples,
         summarizeSamples,
-        settle && !warm ? warmSamples : minSamples,
-        warm || settle ? 0 : opts.min_cpu_time,
+        settle && !warm ? 1 : minSamples,
+        warm ? 0 : settle ? opts.batch_duration : opts.min_cpu_time,
         warm,
         entry,
         dollar_vm,
@@ -662,197 +663,151 @@ export async function benchFn(fn: (...args: any[]) => any, options: any = {}): P
         const tier = optimization?.samplingTier(workload?.tier, harness?.tier, batch);
         return tier ? { tier, time: at - started } : null;
       }
-      let optimizedAt = 0;
-      let resized = 0;
-      const undersized = (pass: number) => {
-        const size = batchSize(opts, pass / batchSamples);
-        if (resizable && pass < opts.batch_floor && size > batchSamples) resized = size;
-        return resized > 0;
-      };
-      let settle = false;
-      const preparedWorkload = requestedTurboFan || !!deferredCompiler;
-      const promotionGrace = options.warmup_time === undefined ? opts.warmup_time : 0;
-      const naturalDeadline = promotionGrace ? now() + promotionGrace : warmup.deadline;
-      const shouldWaitForPromotion = (tier: OptimizationTier | undefined) =>
-        optimization?.shouldWaitForPromotion?.(tier, requestedTurboFan);
-      // Warm and verify the loop that records samples.
-      if (warmed) {
-        samplingWarmup = createWarmup(
-          now() + opts.warmup_time,
-          opts.warmup_samples,
-          now() + opts.warmup_settle
-        );
-        // The loop is labs' own code and compiles whatever tier the workload
-        // reached, inlining it as it stands
-        const preparedLoop = compiler?.prepare(loop);
-        // Prime entry-path feedback before the hot loop can tier up through OSR.
-        for (let i = 0; i < 3 && now() < samplingWarmup.deadline; i++) {
-          await run(true, 0);
-          harness = readHarness();
+      let resized = batchSamples;
+      if (verify) {
+        samplingWarmup = createWarmup(deadline, opts.warmup_samples, now() + opts.warmup_settle);
+        let priming = warmed;
+        let mayRecompile = verifiedTurboFan;
+        function resize(cost: number) {
+          const perCall = cost / (batchSamples || 1);
+          const useBatch = opts.batch ?? perCall <= opts.batch_threshold;
+          const undersized = cost < Math.max(opts.batch_floor ?? 0, opts.batch_duration / 2);
+          if (batch !== useBatch || (batch && (undersized || cost > 2 * opts.batch_duration))) {
+            resized = useBatch ? batchSize(opts, perCall) : 0;
+          }
+          return resized !== batchSamples;
         }
-        if (now() < samplingWarmup.deadline) await run(true, 1);
-        for (
-          let i = 1;
-          preparedLoop && i < opts.warmup_samples && now() < samplingWarmup.deadline;
-          i++
-        )
-          await run(true, 1);
-        harness = readHarness();
-        let priming = true;
-        settle = true;
-        entry.settle = (pass) => {
+
+        // Use a single slow batch only if another would exhaust warm-up.
+        // Otherwise the recent median can filter out a compilation pause.
+        function resizeBeforeDeadline(cost: number, at: number) {
+          return (
+            adjustments > 0 &&
+            batch &&
+            cost > 2 * opts.batch_duration &&
+            cost >= deadline - at &&
+            resize(cost)
+          );
+        }
+
+        entry.settle = (count, elapsed) => {
+          const at = now();
+          if (count && resizeBeforeDeadline(elapsed / count, at)) return null;
           if (priming) {
             priming = false;
-            return true;
+            return at < deadline ? true : null;
           }
           const previousTier = harness?.tier;
           const previousWorkload = workload?.tier;
           harness = readHarness();
-          workload = observeWorkload(optimization?.tier(fn), now());
-          if (harness?.tier !== previousTier || workload?.tier !== previousWorkload) {
-            samplingWarmup = createWarmup(
-              samplingWarmup.deadline,
-              opts.warmup_samples,
-              samplingWarmup.settled
-            );
+          workload = observeWorkload(optimization?.tier(fn), at);
+          const changed =
+            workload?.tier !== previousWorkload || (batch && harness?.tier !== previousTier);
+          if (changed) {
+            samplingWarmup = createWarmup(deadline, opts.warmup_samples, samplingWarmup.settled);
           }
-          const at = now();
-          if (Number.isFinite(pass)) recordWarmup(samplingWarmup, pass, 1, opts, at);
-          // Past the settle time a short sample reflects the warm cost. Null
-          // abandons the loop without recording.
-          if (at >= samplingWarmup.settled && undersized(pass)) return null;
-          if (!isWarmupDone(samplingWarmup, opts, at)) return false;
-          // A stable batch can still have an ambiguous tier while its caller is optimizing.
-          if (at < samplingWarmup.deadline && workload) {
-            const tier = readBenchmark(at)?.tier;
-            if (optimization?.frame && (!tier || (requestedTurboFan && tier !== 'TurboFan')))
-              return false;
-            if (tier && shouldWaitForPromotion(tier)) return false;
-          }
-          deopts?.start();
-          observation.start();
-          return true;
-        };
-        // Keep the diagnostic callback out of the sampling loop's compiled body.
-        optimization?.keepOutOfLine?.(entry.settle);
-        // Prime the recording transition without executing benchmark calls.
-        await run(true, 0, settle);
-        harness = readHarness();
-        if (preparedLoop && optimization && compiler?.compile(loop)) {
-          const pass = await run(true, 1);
-          harness = readHarness();
-          workload = observeWorkload(optimization.tier(fn), now());
-          if (
-            workload?.tier === 'TurboFan' &&
-            benchmarkEnd === 'TurboFan' &&
-            harness?.tier === 'TurboFan' &&
-            optimization.tier(loop) === 'TurboFan' &&
-            !undersized(pass)
-          ) {
-            optimizedAt = now();
-            settle = false;
-            deopts?.start();
-            observation.start();
-          }
-        }
-        if (settle && now() >= samplingWarmup.deadline) {
-          workload = observeWorkload(optimization?.tier(fn), now());
-          settle = false;
-          deopts?.start();
-          observation.start();
-        }
-      } else if (
-        !batch &&
-        !opts.manual &&
-        samples.length &&
-        (preparedWorkload ||
-          (opts.warmup_samples > 0 &&
-            shouldWaitForPromotion(workload?.tier) &&
-            now() < naturalDeadline))
-      ) {
-        // Prepared workloads need the full budget for callees to warm. A naturally
-        // optimizing workload can start recording as soon as the engine signal clears.
-        const at = now();
-        const warmUntil = preparedWorkload ? at + opts.warmup_time : at;
-        const tierDeadline = preparedWorkload ? warmUntil + promotionGrace : naturalDeadline;
-        samplingWarmup = createWarmup(
-          preparedWorkload ? warmUntil : tierDeadline,
-          opts.warmup_samples,
-          at
-        );
-        warmSamples = Math.max(
-          1,
-          Math.ceil(opts.warmup_time / (2 * opts.warmup_samples * Math.max(single, 1)))
-        );
-        let mayRecompile = verifiedTurboFan;
-        settle = true;
-        entry.settle = (_, count) => {
-          const at = now();
           if (count) {
-            // A GC pause in one call should not hide the typical cost of a warm window.
-            const median = samples.subarray(0, count).sort()[count >> 1];
-            recordWarmup(samplingWarmup, median * count, count, opts, at);
+            const calls = batchSamples || 1;
+            preparedCalls += count * calls;
+            const median = samples.subarray(0, count).sort()[count >> 1] * calls;
+            // Individual readings can round to zero even when the window resolves.
+            const duration = median <= (opts.batch_floor ?? 0) ? elapsed : median * count;
+            recordWarmup(samplingWarmup, duration, count, opts, at);
           }
-          if (at < warmUntil) {
-            // A callee or a collection can invalidate the first compilation during warmup.
-            if (mayRecompile && optimization?.tier(fn) !== 'TurboFan') {
+
+          // A compiled entry says nothing about hot callees. Give them repeated
+          // calls while reserving the end of the budget for settling and sizing.
+          const prepared = preparedCalls >= 10_000 || at >= prepareUntil;
+          const cost = samplingWarmup.single;
+          const oversized = batch && cost > 2 * opts.batch_duration;
+          const ready = at >= samplingWarmup.settled && samplingWarmup.count >= opts.warmup_samples;
+          if (
+            adjustments &&
+            ((ready && (prepared || oversized)) || (at >= deadline && samplingWarmup.count)) &&
+            resize(cost)
+          )
+            return null;
+          if (at < deadline) {
+            if (mayRecompile && workload?.tier !== 'TurboFan') {
               mayRecompile = false;
               compiler?.compile(fn);
-              samplingWarmup = createWarmup(samplingWarmup.deadline, opts.warmup_samples, at);
+              samplingWarmup = createWarmup(deadline, opts.warmup_samples, samplingWarmup.settled);
+              return false;
             }
-            return false;
+            if (!prepared) {
+              samplingWarmup.settledAt = 0;
+              return false;
+            }
+            if (deferredCompiler) {
+              requestedTurboFan = deferredCompiler.compile(fn);
+              deferredCompiler = undefined;
+              samplingWarmup = createWarmup(deadline, opts.warmup_samples, samplingWarmup.settled);
+              return false;
+            }
+            const tier = readBenchmark(at)?.tier;
+            if (batch && workload && optimization?.frame && !tier) return false;
+            if (optimization?.shouldWaitForPromotion?.(tier, requestedTurboFan)) return false;
           }
-          if (deferredCompiler) {
-            requestedTurboFan = deferredCompiler.compile(fn);
-            deferredCompiler = undefined;
-          }
-          const readyAt = now();
-          workload = observeWorkload(optimization?.tier(fn), readyAt);
-          if (readyAt < tierDeadline && shouldWaitForPromotion(workload?.tier)) {
-            samplingWarmup.deadline = tierDeadline;
-            return false;
-          }
-          benchmark = readBenchmark(readyAt);
+
+          if (!isWarmupDone(samplingWarmup, opts, at)) return false;
+          benchmark = readBenchmark(at);
           deopts?.start();
           observation.start();
           return true;
         };
         optimization?.keepOutOfLine?.(entry.settle);
+        if (warmed) {
+          const preparedLoop = compiler?.prepare(loop);
+          // Prime the transition into recording before compiling the loop.
+          for (let i = 0; i < 3 && now() < deadline; i++) await run(true, 0);
+          const passes = preparedLoop ? opts.warmup_samples : 1;
+          for (let i = 0; i <= passes && now() < deadline; i++) {
+            const cost = await run(true, 1, i === passes);
+            if (cost === undefined || resizeBeforeDeadline(cost, now())) break;
+          }
+          priming = false;
+          if (preparedLoop && resized === batchSamples && now() < deadline) compiler?.compile(loop);
+          harness = readHarness();
+        }
       } else {
         workload = observeWorkload(optimization?.tier(fn), now());
         benchmark = readBenchmark();
-        if (!opts.manual && requestedTurboFan && benchmark?.tier === 'TurboFan') optimizedAt = now();
         deopts?.start();
         observation.start();
       }
 
-      const recorded = resized ? undefined : await run(false, opts.min_samples, settle);
-      if (!recorded) {
+      const recorded =
+        resized === batchSamples ? await run(false, opts.min_samples, verify) : undefined;
+      if (resized !== batchSamples) {
+        adjustments--;
+        batch = resized > 0;
         batchSamples = resized;
-        resizable = false;
         continue;
       }
       if (opts.warmup_samples > 0 && optimization?.frame) {
         harness = readHarness();
         benchmark = readBenchmark(entry.at);
       }
-      const clockFloor =
-        !batch && !opts.manual
-          ? (opts.batch_floor ?? (now === runtimeNow ? calibrateClock().batch_floor : undefined))
-          : undefined;
+      const clockFloor = opts.manual
+        ? undefined
+        : (opts.batch_floor ?? (now === runtimeNow ? calibrateClock().batch_floor : undefined));
+      const settled = opts.manual ? warmup.settledAt : verify && samplingWarmup.settledAt;
       const measured = {
         kind: 'fn' as const,
         debug: loop.toString(),
-        ...(clockFloor !== undefined && recorded.p50 < clockFloor ? { clockFloor } : {}),
-        ...(!optimizedAt && isWarmupUnsettled(samplingWarmup, opts) ? { unsettled: true } : {}),
-        ...(optimizedAt || samplingWarmup.settledAt
+        ...(clockFloor !== undefined && recorded.p50 * (batchSamples || 1) < clockFloor
+          ? { clockFloor }
+          : {}),
+        ...(settled
           ? {
               warmup: {
-                time: (optimizedAt || samplingWarmup.settledAt) - started,
-                phase: samplingWarmup === warmup ? ('workload' as const) : ('sampling' as const),
+                time: settled - started,
+                phase: opts.manual ? ('workload' as const) : ('sampling' as const),
               },
             }
-          : {}),
+          : opts.warmup_samples > 0 && opts.warmup_time > 0
+            ? { unsettled: true }
+            : {}),
         ...(opts.warmup_samples > 0
           ? {
               optimization: {

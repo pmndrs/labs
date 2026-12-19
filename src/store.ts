@@ -35,6 +35,7 @@ export interface SavedStats {
   /** Output compared with the baseline. */
   snapshot?: Snapshot;
   unsettled?: boolean;
+  timingShift?: boolean;
   varyingOutput?: boolean;
   clockFloor?: Stats['clockFloor'];
   optimization?: Stats['optimization'];
@@ -392,6 +393,7 @@ export function trimStats(stats: Stats): SavedStats {
     ...(stats.plan ? { plan: stats.plan } : {}),
     ...(stats.snapshot !== undefined ? { snapshot: stats.snapshot } : {}),
     ...(stats.unsettled ? { unsettled: true } : {}),
+    ...(stats.timingShift !== undefined ? { timingShift: stats.timingShift } : {}),
     ...(stats.varyingOutput ? { varyingOutput: true } : {}),
     ...(stats.clockFloor !== undefined ? { clockFloor: stats.clockFloor } : {}),
     ...(stats.optimization ? { optimization: stats.optimization } : {}),

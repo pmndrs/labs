@@ -14,12 +14,12 @@ export const tuning = {
   /** Consecutive timing windows required for warm-up stability. */
   warmup_samples: 5,
   /** Maximum wall time (ns) spent warming up, including setup and cleanup. */
-  warmup_time: 100 * 1e6,
+  warmup_time: 500 * 1e6,
   /** Minimum wall time (ns) of warm-up before agreeing windows may end it. */
   warmup_settle: 5 * 1e6,
   /** Target measured duration (ns) of a warm-up window. */
   warmup_window: 50_000,
-  /** Maximum relative range of recent per-call window timings. */
+  /** Relative tolerance for changes in typical execution time. */
   warmup_tolerance: 0.05,
   /** Target duration (ns) of one batched sample. Batch size is derived from it. */
   batch_duration: 1e6,
@@ -73,6 +73,8 @@ export function defaults(opts: any, clock?: ReturnType<typeof calibrateClock>): 
  * blocks replay it through `batch_samples`.
  */
 export function batchSize(opts: any, singleIterationNs: number): number {
+  // A zero reading gives no estimate. Start with one group and time it together.
+  if (singleIterationNs === 0) return opts.batch_unroll;
   const groups = Math.ceil(opts.batch_duration / Math.max(singleIterationNs, 1) / opts.batch_unroll);
   const size = Math.max(1, Math.min(groups, opts.batch_max / opts.batch_unroll)) * opts.batch_unroll;
   return size;

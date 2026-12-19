@@ -359,7 +359,7 @@ describe('comparing outputs', () => {
     for (let selected = 1; selected < result.benches.length; selected++) {
       const text = view(selected);
       expect(text).not.toContain('consistency');
-      expect(text).not.toContain('spread ✦');
+      expect(text).not.toContain('95% CI');
       expect(text).not.toContain('p <');
       expect(text).toContain(`${selected + 1}/6`);
     }
@@ -405,6 +405,54 @@ describe('comparing memory', () => {
     if (bench.kind !== 'eligible') throw new Error(`expected eligible, got ${bench.kind}`);
     return bench;
   };
+
+  function view(result: ReturnType<typeof compare>, columns = 100) {
+    return renderCompareView(result, CONFIG, {
+      columns,
+      rows: 32,
+      selected: 0,
+      colors: false,
+    }).lines.join('\n');
+  }
+
+  it('shows a shared timing warning once by the title and omits empty GC details', () => {
+    const baseline = syntheticResult('a');
+    const candidate = syntheticResult('b');
+    for (const run of [baseline, candidate]) {
+      const stats = run.files[0].benchmarks[0].runs[0].stats!;
+      stats.timingShift = true;
+      stats.gc = {
+        total: 0,
+        max: 0,
+        count: 0,
+        minor: 0,
+        major: 0,
+        incremental: 0,
+        weak: 0,
+        other: 0,
+        elapsed: 1e6,
+        timed: 9e5,
+        iterations: 400,
+      };
+    }
+    const result = compare(baseline, candidate, CONFIG);
+    const screen = view(result);
+    expect(screen.match(/timings shifted during sampling/g)).toHaveLength(1);
+    expect(screen).toMatch(
+      /unit *\n +⚠ both runs ✦ timings shifted during sampling *\n *\n +sample times/
+    );
+    expect(screen).toContain('gc/iter');
+    expect(screen).toContain('0 ns');
+    expect(screen).not.toContain('none observed');
+    expect(screen).not.toContain('gc max');
+    expect(screen).not.toContain('details 1/');
+    expect(captureReport(result).join('\n')).not.toContain('none observed');
+
+    candidate.files[0].benchmarks[0].runs[0].stats!.unsettled = true;
+    const different = view(compare(baseline, candidate, CONFIG));
+    expect(different.match(/timings shifted during sampling/g)).toHaveLength(1);
+    expect(different).toContain('candidate ✦ warm-up did not establish stable timings');
+  });
 
   it('reports candidate gc and heap medians with their change from the baseline', () => {
     const result = compare(
@@ -465,6 +513,21 @@ describe('comparing memory', () => {
     });
     expect(captureReport(result).join('\n')).toContain('baseline GC: 0.10%');
     expect(captureReport(result).join('\n')).toContain('max 1.00 µs');
+    for (const columns of [80, 100]) {
+      const screen = view(result, columns);
+      expect(screen).toMatch(/━+ *\n +unit/);
+      expect(screen).toMatch(/candidate .*\n +─+ *\n +consistency/);
+      expect(screen).toContain('gc max');
+      expect(screen).toMatch(/baseline .*10.00 ns +1.00 µs/);
+      expect(screen).toMatch(/candidate .*5.00 ns +1.00 µs/);
+      expect(screen).not.toMatch(/0.10%|gc \/|major|GC details/);
+      expect(screen).not.toContain('baseline GC:');
+    }
+    const narrow = view(result, 40);
+    expect(narrow).toMatch(/unit +0\.0% +neutral/);
+    expect(narrow).toMatch(/sample times +p50/);
+    expect(narrow).toContain('gc max');
+    expect(narrow).toContain('95% CI');
   });
 
   it('omits a metric either run did not record', () => {

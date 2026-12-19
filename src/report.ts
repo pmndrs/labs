@@ -7,6 +7,7 @@ import {
   median,
   minDetectableEffect,
   relativeSpread,
+  timingProblem,
 } from './stats.ts';
 import {
   type SavedBenchmarkTrial,
@@ -56,7 +57,7 @@ type DiagnosableTrial = {
   runs: Array<{ name: string; error?: unknown; stats?: Pick<Stats, 'blocks'> & { kind?: string } }>;
 };
 
-/** Relative range of GPU speed readings, the GPU's clock drift across blocks. */
+/** Relative range of GPU calibration readings across blocks. */
 export function gpuRateDrift(rates: number[]): number {
   if (rates.length === 0) return 0;
   const min = Math.min(...rates);
@@ -72,12 +73,7 @@ function benchLabel(groupName: string | undefined, name: string): string {
   return `${group} › ${name}`;
 }
 
-/**
- * Folds one file's trials into `into`. Between-block spread decides whether a
- * comparison could resolve minDelta. Within-block spread is a separate signal:
- * a bench whose own samples disagree is nondeterministic or being interfered
- * with, whichever way its blocks line up.
- */
+/** Report variation within each block separately from variation between blocks. */
 export function collectDiagnostics(
   trials: DiagnosableTrial[],
   minDelta: number,
@@ -91,17 +87,15 @@ export function collectDiagnostics(
       if (!blocks) continue;
       if (run.stats?.kind === 'gpu') into.gpuRates.push(...blocks.freqs);
 
+      const within = median(blocks.spreads ?? []);
+      if (within > 0.1) into.noisy.push({ name, spread: within });
+      if (timingProblem(blocks.medians)) continue;
       const spread = relativeSpread(blocks.medians);
       into.medianSpreads.push(spread);
       into.calibrationExplainedFractions.push(
         calibrationExplainedFraction(blocks.medians, blocks.freqs)
       );
       if (comparisonResolution(blocks.medians) > minDelta) into.inconsistent.push({ name, spread });
-
-      // A robust spread this wide inside one process means the timed work
-      // itself is not settling, not that processes differ.
-      const within = median(blocks.spreads ?? []);
-      if (within > 0.1) into.noisy.push({ name, spread: within });
     }
   }
   return into;
@@ -119,7 +113,7 @@ export interface ReportInput {
 }
 
 export function printReportBox(input: ReportInput): void {
-  const { envData, paired, cpu, saveMsg, blocks, minDelta, diagnostics } = input;
+  const { envData, paired, saveMsg, blocks, minDelta, diagnostics } = input;
   const lines: string[] = [];
 
   if (saveMsg) {
@@ -140,42 +134,20 @@ export function printReportBox(input: ReportInput): void {
     const min = Math.min(...allFreqs);
     const max = Math.max(...allFreqs);
     const drift = (max - min) / ((max + min) / 2);
-    const rangeStr = `${min.toFixed(2)}–${max.toFixed(2)} GHz`;
     const pairDrift = paired && pairedFreqDrift(envData, paired);
     const detail =
       `${(drift * 100).toFixed(1)}% drift` +
       (pairDrift === undefined ? '' : `, ${(pairDrift * 100).toFixed(1)}% between paired blocks`);
 
-    if ((pairDrift ?? drift) > 0.05) {
-      lines.push(
-        `${YELLOW}⚠ Unstable clock:${RESET} ${DIM}Readings ranged ${rangeStr} (${detail}).${RESET}`
-      );
-      if (cpu && /apple/i.test(cpu)) {
-        lines.push(`  ${DIM}Apple Silicon does not support CPU controls.${RESET}`);
-        lines.push(`  ${DIM}Drift is expected and may not affect results.${RESET}`);
-      } else {
-        lines.push(
-          `  ${DIM}Disable turbo and fix the CPU governor for a stable benchmark environment.${RESET}`
-        );
-      }
-    } else {
-      lines.push(
-        `${GREEN}✔ Stable clock:${RESET} ${DIM}Readings ranged ${rangeStr} (${detail}).${RESET}`
-      );
-    }
+    const indicator = (pairDrift ?? drift) > 0.05 ? `${YELLOW}⚠` : `${GREEN}✔`;
+    lines.push(`${indicator} CPU calibration${RESET} ${DIM}${detail}${RESET}`);
     lines.push('');
   }
   if (diagnostics.gpuRates.length > 0) {
     const drift = gpuRateDrift(diagnostics.gpuRates);
     const detail = `${(drift * 100).toFixed(1)}% drift across ${diagnostics.gpuRates.length} blocks.`;
-    if (drift > 0.05) {
-      lines.push(`${YELLOW}⚠ Unstable GPU clock:${RESET} ${DIM}${detail}${RESET}`);
-      lines.push(
-        `  ${DIM}It climbs under load and falls when idle. Free the GPU or lengthen blocks.${RESET}`
-      );
-    } else {
-      lines.push(`${GREEN}✔ Stable GPU clock:${RESET} ${DIM}${detail}${RESET}`);
-    }
+    const indicator = drift > 0.05 ? `${YELLOW}⚠` : `${GREEN}✔`;
+    lines.push(`${indicator} GPU calibration${RESET} ${DIM}${detail}${RESET}`);
     lines.push('');
   }
 
@@ -196,7 +168,6 @@ export function printReportBox(input: ReportInput): void {
       lines.push(
         `${YELLOW}⚠ Inconsistent runs:${RESET} ${DIM}Median timings changed across fresh runs.${RESET}`
       );
-      lines.push(`  ${DIM}Suggests an unstable machine.${RESET}`);
     } else {
       lines.push(
         `${GREEN}✔ Consistent runs:${RESET} ${DIM}Median timings remained stable across fresh runs.${RESET}`
@@ -208,7 +179,7 @@ export function printReportBox(input: ReportInput): void {
     lines.push(`  ${DIM}Comparison resolution: ~±${(resolution * 100).toFixed(1)}%.${RESET}`);
     const explained = median(diagnostics.calibrationExplainedFractions);
     lines.push(
-      `  ${DIM}Clock estimate explains ~${(explained * 100).toFixed(0)}% of run-to-run spread.${RESET}`
+      `  ${DIM}Calibration accounts for ~${(explained * 100).toFixed(0)}% of run-to-run spread.${RESET}`
     );
     if (diagnostics.inconsistent.length > 0) affected(diagnostics.inconsistent);
   }
@@ -218,7 +189,6 @@ export function printReportBox(input: ReportInput): void {
     lines.push(
       `${YELLOW}⚠ Noisy samples:${RESET} ${DIM}Timings varied widely within a process.${RESET}`
     );
-    lines.push(`  ${DIM}Suggests non-deterministic work or runtime interference.${RESET}`);
     affected(diagnostics.noisy);
   }
 

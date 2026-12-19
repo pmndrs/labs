@@ -7,6 +7,7 @@ export function formatTime(ns: number): string {
 
 export function formatDelta(delta: number): string {
   const pct = delta * 100;
+  if (Math.abs(pct) < 0.05) return '0.0%';
   const sign = pct > 0 ? '+' : '';
   return `${sign}${pct.toFixed(1)}%`;
 }

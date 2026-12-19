@@ -239,6 +239,88 @@ describe('agent output', () => {
     expect(comparisonExitCode(mixed, config, candidate, true)).toBe(2);
   });
 
+  it('rejects a change of clock but compares two GPU runs', () => {
+    const baseline = result('a', steady);
+    const candidate = result(
+      'b',
+      steady.map((m) => m * 4)
+    );
+    const before = baseline.files[0].benchmarks[0].runs[0].stats!;
+    const after = candidate.files[0].benchmarks[0].runs[0].stats!;
+    after.kind = 'gpu';
+    after.blocks!.freqs.fill(1);
+    for (const [a, b] of [
+      [baseline, candidate],
+      [candidate, baseline],
+    ]) {
+      const mixed = compare(a, b, config);
+      expect(compareJson(mixed, config).benches[0]).toMatchObject({
+        verdict: 'skipped',
+        reason: expect.stringMatching(/CPU.*GPU|GPU.*CPU/),
+      });
+      expect(comparisonExitCode(mixed, config, b, true)).toBe(2);
+    }
+    before.kind = 'gpu';
+    expect(compareJson(compare(baseline, candidate, config), config).benches[0]).toMatchObject({
+      verdict: 'slower',
+      warnings: [expect.stringContaining('GPU calibration changed')],
+    });
+  });
+
+  it.each(
+    [
+      Array(8).fill(0),
+      [0, 0, 0, 0, 100],
+      [0, 0, 0, 0, 0, 0, 0, 100],
+      [100, 100, 0, 100, 100, 100, 100, 100],
+    ].map((medians) => [medians])
+  )('requires a positive median from every block on either side (%j)', (medians) => {
+    const unresolved = result('unresolved', medians);
+    const resolved = result('resolved', Array(medians.length).fill(50));
+    for (const [baseline, candidate, side] of [
+      [unresolved, resolved, 'baseline'],
+      [resolved, unresolved, 'candidate'],
+    ] as const) {
+      const comparison = compare(baseline, candidate, config);
+      const bench = compareJson(comparison, config).benches[0];
+      expect(bench).toMatchObject({
+        verdict: 'skipped',
+        reason: expect.stringMatching(new RegExp(side + '.*zero', 'i')),
+      });
+      expect(bench).not.toHaveProperty('change');
+      expect(bench).not.toHaveProperty('ci');
+      expect(bench).not.toHaveProperty('p');
+      expect(comparisonExitCode(comparison, config, candidate, true)).toBe(2);
+    }
+  });
+
+  it('keeps unresolved timings without claiming steady state or precise measurements', () => {
+    const saved = result('fast', [0, 0, 0, 0, 100]);
+    const stats = saved.files[0].benchmarks[0].runs[0].stats!;
+    stats.warmup = { time: 50e6, phase: 'sampling' };
+    stats.timingShift = false;
+    expect(runJson(saved, config, true).benches[0]).toMatchObject({
+      status: 'warning',
+      message: expect.stringMatching(/zero/i),
+      steadyState: false,
+      minDetectableChange: null,
+      timeNs: { min: 0, max: 101 },
+    });
+  });
+
+  it('retains a zero sample when every block median is positive', () => {
+    const baseline = result('a', steady);
+    const candidate = result(
+      'b',
+      steady.map((m) => m * 1.25)
+    );
+    baseline.files[0].benchmarks[0].runs[0].stats!.samples[0] = 0;
+    const comparison = compare(baseline, candidate, config);
+    const bench = compareJson(comparison, config).benches[0];
+    expect(bench).toMatchObject({ verdict: 'slower', change: expect.closeTo(0.25) });
+    expect(comparisonExitCode(comparison, config, candidate, true)).toBe(1);
+  });
+
   it('reports each bench with the same judgment as the report screen', () => {
     const passed = runJson(result('a', steady), config, true);
     expect(passed).toMatchObject({ name: 'a', saved: true, environment: { stable: true } });
@@ -262,6 +344,34 @@ describe('agent output', () => {
     expect(verdict(steady).verdict).toBe('neutral');
     expect(verdict(scattered).verdict).toBe('inconclusive');
     expect(verdict(steady.map((m) => m * 1.2)).verdict).toBe('slower');
+  });
+
+  it('preserves precision and verdicts alongside timing diagnostics', () => {
+    const baseline = result('a', steady);
+    const candidate = result(
+      'b',
+      steady.map((m) => m * 1.2)
+    );
+    const stats = candidate.files[0].benchmarks[0].runs[0].stats!;
+    stats.warmup = { time: 50e6, phase: 'sampling' };
+    stats.timingShift = false;
+    const original = runJson(candidate, config, true).benches[0];
+    expect(original.steadyState).toBe(true);
+    stats.timingShift = true;
+    expect(runJson(candidate, config, true).benches[0]).toMatchObject({
+      problem: 'timing-shift',
+      steadyState: false,
+      minDetectableChange: original.minDetectableChange,
+    });
+    stats.clockFloor = 4100;
+    const warned = runJson(candidate, config, true).benches[0];
+    expect(warned.problem).toBe('clock-resolution');
+    expect(warned.minDetectableChange).toBe(original.minDetectableChange);
+    const compared = compareJson(compare(baseline, candidate, config), config).benches[0];
+    expect(compared).toMatchObject({
+      verdict: 'slower',
+      warnings: [expect.stringMatching(/candidate.*clock minimum.*timings shifted/)],
+    });
   });
 
   it('keeps the warmup warning and reports precision from the available block medians', () => {
@@ -308,8 +418,8 @@ describe('agent output', () => {
     const disturbed = result('c', steady, 0.2, apart);
     const other = result('d', steady, 0.2, apart);
     expect(compare(other, disturbed, config).environmentWarnings).toEqual([
-      expect.stringContaining('baseline CPU clock drifted'),
-      expect.stringContaining('candidate CPU clock drifted'),
+      expect.stringContaining('baseline CPU calibration drifted'),
+      expect.stringContaining('candidate CPU calibration drifted'),
     ]);
   });
 

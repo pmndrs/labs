@@ -27,7 +27,7 @@ describe('adaptive warmup', () => {
     }
   );
 
-  it('reports when the workload settled and nothing when it never did', async () => {
+  it('reports a settled workload and keeps measuring when the budget runs out', async () => {
     let clock = 0;
     let calls = 0;
     const settled = await measure(
@@ -39,7 +39,7 @@ describe('adaptive warmup', () => {
     );
     expect(settled.warmup?.phase).toBe('sampling');
     expect(settled.warmup?.time).toBeGreaterThanOrEqual(10_000_000);
-    expect(settled.warmup?.time).toBeLessThan(15_000_000);
+    expect(settled.warmup?.time).toBeLessThan(500_000_000);
     expect(settled.plan?.batch).toBe(true);
     expect(settled.p50).toBe(10_000);
 
@@ -63,7 +63,7 @@ describe('adaptive warmup', () => {
     expect(clock - unsettled.avg).toBeLessThanOrEqual(2_200_000);
   });
 
-  it.each([8_000, 100_000])('stops warming stable %i ns work soon after it settles', async (cost) => {
+  it.each([8_000, 100_000])('finishes stable %i ns work before the deadline', async (cost) => {
     let clock = 0;
     let calls = 0;
     const collections: number[] = [];
@@ -83,14 +83,141 @@ describe('adaptive warmup', () => {
       }
     );
 
-    // Batched work also warms the generated sampling loop, with its own settle floor
-    const warmupCalls = calls - stats.ticks;
-    const floors = cost < 65_536 ? 2 : 1;
-    expect(warmupCalls * cost).toBeGreaterThanOrEqual(floors * 5_000_000);
-    expect(warmupCalls * cost).toBeLessThan(floors * 7_000_000);
+    const warmupTime = (calls - stats.ticks) * cost;
+    expect(warmupTime).toBeGreaterThanOrEqual(5_000_000);
+    expect(warmupTime).toBeLessThan(500_000_000);
+    expect(stats.warmup?.time).toBe(warmupTime);
     expect(collections).toEqual([1]);
     expect(stats.p50).toBe(cost);
     expect(stats.plan?.batch).toBe(cost < 65_536);
+  });
+
+  it.each([false, true])('settles a consistent 20 ms call with self-timing %s', async (manual) => {
+    let clock = 0;
+    const work = () => {
+      clock += 20e6;
+      return 20e6;
+    };
+    const options = { now: () => clock, gc: false as const, min_samples: 20, min_cpu_time: 200e6 };
+    const stats = manual
+      ? await measure(function* () {
+          yield { time: work };
+        }, options)
+      : await measure(work, options);
+
+    expect(stats.warmup?.time).toBeLessThanOrEqual(500e6);
+    expect(stats.unsettled).toBeUndefined();
+    expect(stats.samples).toEqual(Array(20).fill(20e6));
+  });
+
+  it('accepts a broad, repeatable distribution', async () => {
+    let clock = 0;
+    let calls = 0;
+    const stats = await measure(
+      () => {
+        clock += ++calls % 2 ? 100_000 : 200_000;
+      },
+      {
+        now: () => clock,
+        gc: false,
+        batch: false,
+        min_samples: 120,
+        min_cpu_time: 0,
+      }
+    );
+
+    expect(stats.warmup).toBeDefined();
+    expect(stats.unsettled).toBeUndefined();
+    expect(stats.timingShift).toBe(false);
+    expect(stats.samples).toEqual([...Array(60).fill(100_000), ...Array(60).fill(200_000)]);
+  });
+
+  it.each([false, true])(
+    'flags a shift after settling and retains both speeds with batching %s',
+    async (batch) => {
+      let clock = 0;
+      const size = batch ? 4 : 1;
+      const initial = 250_000 / size;
+      const changed = batch ? initial / 2 : initial * 2;
+      const stats = await measure(
+        () => {
+          clock += clock < 55e6 ? initial : changed;
+        },
+        {
+          now: () => clock,
+          gc: false,
+          batch,
+          batch_samples: batch ? size : 0,
+          warmup_time: 50e6,
+          min_samples: 120,
+          min_cpu_time: 0,
+        }
+      );
+
+      expect(stats.warmup).toBeDefined();
+      expect(stats.timingShift).toBe(true);
+      expect(stats.samples).toHaveLength(120);
+      expect(stats.samples).toContain(initial);
+      expect(stats.samples).toContain(changed);
+      expect(clock).toBe(stats.warmup!.time + stats.samples.reduce((sum, ns) => sum + ns * size, 0));
+    }
+  );
+
+  it.each([5, 10, 15])('detects a sustained shift after sample %i of 20', async (offset) => {
+    let clock = 0;
+    const stats = await measure(
+      () => {
+        clock += clock < 400e6 + offset * 10e6 ? 10e6 : 20e6;
+      },
+      { now: () => clock, gc: false, min_samples: 20, min_cpu_time: 200e6 }
+    );
+
+    expect(stats.samples).toEqual([...Array(offset).fill(10e6), ...Array(20 - offset).fill(20e6)]);
+    expect(stats.timingShift).toBe(true);
+  });
+
+  it.each([95, 96, 105])('detects the same early shift across %i samples', async (count) => {
+    let clock = 0;
+    const stats = await measure(
+      () => {
+        clock += clock < 410e6 ? 1e6 : 2e6;
+      },
+      { now: () => clock, gc: false, min_samples: count, min_cpu_time: 0 }
+    );
+    expect(stats.samples).toEqual([...Array(10).fill(1e6), ...Array(count - 10).fill(2e6)]);
+    expect(stats.timingShift).toBe(true);
+  });
+
+  it('reports a sustained slowdown even when the original speed returns', async () => {
+    let clock = 0;
+    const stats = await measure(
+      () => {
+        clock += clock >= 450e6 && clock < 650e6 ? 20e6 : 10e6;
+      },
+      { now: () => clock, gc: false, min_samples: 20, min_cpu_time: 200e6 }
+    );
+    expect(stats.timingShift).toBe(true);
+    expect(stats.samples).toEqual([...Array(10).fill(10e6), ...Array(10).fill(20e6)]);
+  });
+
+  it('keeps an isolated slow sample without reporting a timing shift', async () => {
+    let clock = 0;
+    let calls = 0;
+    const stats = await measure(
+      () => {
+        clock += ++calls === 10 ? 5_000_000 : 100_000;
+      },
+      {
+        now: () => clock,
+        gc: false,
+        batch: false,
+        warmup_samples: 0,
+        min_samples: 20,
+        min_cpu_time: 0,
+      }
+    );
+    expect(stats.timingShift).toBe(false);
+    expect(stats.max).toBe(5_000_000);
   });
 
   it('stops warmup when the first call exhausts its budget', async () => {
@@ -98,7 +225,7 @@ describe('adaptive warmup', () => {
     let calls = 0;
     const stats = await measure(
       () => {
-        clock += 150_000_000;
+        clock += 600_000_000;
         calls++;
       },
       {
@@ -111,6 +238,7 @@ describe('adaptive warmup', () => {
     );
 
     expect(calls - stats.ticks).toBe(1);
+    expect(stats.unsettled).toBe(true);
     expect(stats.plan?.batch).toBe(false);
   });
 

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { assert, describe, expect, it } from 'vitest';
 import {
   calibrationExplainedFraction,
   classify,
@@ -50,10 +50,25 @@ describe('mann-whitney on small samples', () => {
 });
 
 describe('effect estimation', () => {
+  it.each([0, -1, NaN, Infinity])('rejects a %s block median on either side', (time) => {
+    const medians = [100, 100, 100, 100, time];
+    const other = Array(5).fill(50);
+    expect(classify(medians, other).verdict).toBe('skipped');
+    expect(classify(other, medians).verdict).toBe('skipped');
+  });
+
+  it('requires a direction even when the minimum change is zero', () => {
+    const candidate = [...Array(9).fill(100), ...Array(7).fill(110)];
+    expect(classify(Array(16).fill(100), candidate, { minDelta: 0 })).toMatchObject({
+      verdict: 'neutral',
+      hl: 0,
+    });
+  });
+
   it('reports the hodges-lehmann delta with a degenerate CI for constant shifts', () => {
     const result = classify(Array(5).fill(100), Array(5).fill(110));
 
-    expect(result.verdict).toBe('slower');
+    assert(result.verdict === 'slower');
     expect(result.hl).toBeCloseTo(0.1, 10);
     expect(result.ciLow).toBeCloseTo(0.1, 10);
     expect(result.ciHigh).toBeCloseTo(0.1, 10);
@@ -65,7 +80,7 @@ describe('effect estimation', () => {
 
     const result = classify(baseline, candidate);
 
-    expect(result.verdict).toBe('slower');
+    assert(result.verdict === 'slower');
     expect(result.ciLow).toBeLessThan(result.hl);
     expect(result.ciHigh).toBeGreaterThan(result.hl);
     expect(result.ciLow).toBeGreaterThan(0.05);

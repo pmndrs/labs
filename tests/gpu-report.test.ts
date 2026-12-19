@@ -1,7 +1,8 @@
 import { stripVTControlCharacters } from 'node:util';
 import { describe, expect, it, vi } from 'vitest';
 import { renderReport } from '../src/bench/render.ts';
-import { gpuClockShifts, renderRunView, runStatus } from '../src/cli/run-view.ts';
+import { gpuClockShifts } from '../src/bench/diagnostics.ts';
+import { renderRunView, runStatus } from '../src/cli/run-view.ts';
 import { defineConfig } from '../src/config.ts';
 import type { SavedResult } from '../src/store.ts';
 import {
@@ -101,14 +102,14 @@ describe('GPU bench reporting', () => {
     expect(gpuClockShifts(run.stats)).toBe(0);
   });
 
-  it('names the GPU clock when half the blocks ran at another level', () => {
+  it('reports the blocks with lower GPU calibration readings', () => {
     // Three blocks probed at a quarter of the speed took four times as long
     const medians = [100e3, 400e3, 100e3, 400e3, 100e3, 400e3];
     const rates = [1, 0.25, 1, 0.25, 1, 0.25];
     const run = { name: 'dispatch', args: {}, stats: gpuStats(medians, rates) };
     const status = runStatus(trial as any, run as any, undefined, 0.05);
     expect(status.problem).toBe('gpu-clock');
-    expect(status.message).toBe('GPU clock shifted (3/6)');
+    expect(status.message).toBe('GPU calibration varied (3/6 blocks)');
     expect(status.advice).toBe('');
   });
 
@@ -127,7 +128,27 @@ describe('GPU bench reporting', () => {
     expect(runStatus(trial as any, run as any, undefined, 0.05).problem).toBe('nondeterministic');
   });
 
-  it('counts a block whose samples split between levels as shifted', () => {
+  it.each([false, true])(
+    'keeps timing and calibration warnings with varying output %s',
+    (varyingOutput) => {
+      const stats = {
+        ...gpuStats(steady, [1, 0.25, 1, 0.25, 1, 0.25]),
+        varyingOutput,
+        unsettled: true,
+        timingShift: true,
+      };
+      const status = runStatus(trial as any, { name: 'dispatch', args: {}, stats }, undefined, 0.05);
+      expect(status.message).toContain('GPU calibration varied (3/6 blocks)');
+      expect(status.message).toContain('warm-up did not establish stable timings');
+      expect(status.message).toContain('timings shifted during sampling');
+      if (varyingOutput) {
+        expect(status.problem).toBe('nondeterministic');
+        expect(status.message).toContain('results change between runs');
+      }
+    }
+  );
+
+  it('does not infer a GPU clock change from variable timings alone', () => {
     const spreads = [0.01, 0.01, 0.4, 0.01, 0.01, 0.01];
     expect(
       gpuClockShifts(
@@ -137,7 +158,7 @@ describe('GPU bench reporting', () => {
           spreads
         )
       )
-    ).toBe(1);
+    ).toBe(0);
   });
 
   it('shows vram where CPU benches show gc and heap', () => {
@@ -180,7 +201,7 @@ describe('GPU bench reporting', () => {
     expect(view).not.toMatch(/\bgc\b/);
   });
 
-  it('reports the GPU clock beside the CPU clock', () => {
+  it('reports GPU calibration alongside CPU calibration', () => {
     const diagnostics = collectDiagnostics(
       [
         {
@@ -195,15 +216,15 @@ describe('GPU bench reporting', () => {
     const box = captureReport(() =>
       printReportBox({ envData: [], blocks: 6, minDelta: 0.05, diagnostics })
     );
-    expect(box.some((line) => line.includes('✔ Stable GPU clock:'))).toBe(true);
+    expect(box.some((line) => line.includes('✔ GPU calibration'))).toBe(true);
     expect(box.some((line) => line.includes('2.0% drift across 6 blocks.'))).toBe(true);
 
     const unstable = { ...emptyDiagnostics(), gpuRates: [1, 0.25, 1, 0.25] };
     const warned = captureReport(() =>
       printReportBox({ envData: [], blocks: 4, minDelta: 0.05, diagnostics: unstable })
     );
-    expect(warned.some((line) => line.includes('⚠ Unstable GPU clock:'))).toBe(true);
-    expect(warned.some((line) => line.includes('Free the GPU or lengthen blocks.'))).toBe(true);
+    expect(warned.some((line) => line.includes('⚠ GPU calibration'))).toBe(true);
+    expect(warned.some((line) => line.includes('120.0% drift across 4 blocks.'))).toBe(true);
 
     const summary = captureReport(() =>
       printRunSummary({

@@ -15,5 +15,5 @@ export function runPruneCommand(ctx: CLIContext): void {
   console.log(
     `${GREEN}✔${RESET} Pruned ${unstable.length} unstable result${unstable.length !== 1 ? 's' : ''}`
   );
-  for (const r of unstable) console.log(`  ${DIM}· ${r.name}${RESET}`);
+  for (const r of unstable) console.log(`  ${DIM}✦ ${r.name}${RESET}`);
 }

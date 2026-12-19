@@ -1,3 +1,4 @@
+import { samplingWarnings } from './bench/diagnostics.ts';
 import { snapshotsDiffer } from './bench/lib/snapshot.ts';
 import {
   formatGcCost,
@@ -9,14 +10,7 @@ import {
 import { type GcStats, type Snapshot, isAssertionError } from './bench/types.ts';
 import type { LabsConfig } from './config.ts';
 import { renderDistributions } from './histogram.ts';
-import {
-  type ClassifyOptions,
-  type Verdict,
-  classify,
-  comparisonResolution,
-  median,
-  minMannWhitneyP,
-} from './stats.ts';
+import { type ClassifyOptions, type Verdict, classify, median, type TimeEstimate } from './stats.ts';
 import {
   type FreqSample,
   type GitInfo,
@@ -36,24 +30,13 @@ type CheckResult = { ok: true } | { ok: false; reason: string };
 
 type EnvironmentCheck = (baseline: SavedResult, candidate: SavedResult) => CheckResult;
 
-interface BenchData {
-  samples: number[];
-  /** Fresh-run medians, the independent experimental units. */
-  runMedians?: number[];
-}
-
-type BenchCheck = (baseline: BenchData, candidate: BenchData, config: LabsConfig) => CheckResult;
-
 // ─── Environment checks ──────────────────────────────────────────────────────
 
-/** Max relative difference between the two runs' median clock speeds to consider them comparable. */
+/** Relative drift that triggers a CPU calibration warning. */
 const CLOCK_COMPARE_THRESHOLD = 0.05;
 
-// Run-level clock signals use only the two long calibrated readings
-// (runFreq/postFreq). The cheap 50ms per-block probes estimate the clock with
-// a different warmup and budget, so they are only ever compared against each
-// other (block-level: clock attribution and the clock-confounded gate) —
-// pooling them here would read the calibration offset as drift.
+// The shorter per-block probes have a different calibration offset.
+// Compare them separately from the two long readings for each file.
 function medianFreq(freqs: FreqSample[]): number {
   if (freqs.length === 0) return 0;
   const all = freqs.flatMap((s) => [s.runFreq, s.postFreq]);
@@ -93,15 +76,15 @@ export const warnClockDrift: EnvironmentWarning = (baseline, candidate) => {
   if (arePaired(baseline, candidate)) {
     const drift = pairedFreqDrift(bFreqs, cFreqs);
     if (drift > CLOCK_COMPARE_THRESHOLD)
-      warnings.push(`CPU clock drifted ${(drift * 100).toFixed(1)}% between paired blocks`);
+      warnings.push(`CPU calibration drifted ${(drift * 100).toFixed(1)}% between paired blocks`);
   } else {
     if (!isEnvironmentStable(baseline)) {
       const drift = freqDrift(bFreqs);
-      warnings.push(`baseline CPU clock drifted ${(drift * 100).toFixed(1)}% during its run`);
+      warnings.push(`baseline CPU calibration drifted ${(drift * 100).toFixed(1)}% during its run`);
     }
     if (!isEnvironmentStable(candidate)) {
       const drift = freqDrift(cFreqs);
-      warnings.push(`candidate CPU clock drifted ${(drift * 100).toFixed(1)}% during its run`);
+      warnings.push(`candidate CPU calibration drifted ${(drift * 100).toFixed(1)}% during its run`);
     }
   }
 
@@ -118,9 +101,7 @@ export const warnClockDrift: EnvironmentWarning = (baseline, candidate) => {
   if (bFreq > 0 && cFreq > 0) {
     const diff = Math.abs(bFreq - cFreq) / ((bFreq + cFreq) / 2);
     if (diff > CLOCK_COMPARE_THRESHOLD) {
-      warnings.push(
-        `CPU clock speeds differ between runs (${bFreq.toFixed(2)} GHz vs ${cFreq.toFixed(2)} GHz — ${(diff * 100).toFixed(1)}% apart)`
-      );
+      warnings.push(`CPU calibration differs by ${(diff * 100).toFixed(1)}% between runs`);
     }
   }
 
@@ -142,49 +123,6 @@ export const ENVIRONMENT_WARNINGS: EnvironmentWarning[] = [warnClockDrift, warnF
 /** All environment checks in order. Any failure blocks the entire comparison. */
 export const ENVIRONMENT_CHECKS: EnvironmentCheck[] = [checkHardwareMatch];
 
-// ─── Per-bench checks ────────────────────────────────────────────────────────
-
-/**
- * Samples within one process are correlated, so fresh-process blocks are the
- * independent experimental units and verdicts require block replication on
- * both sides. Eligibility also requires enough combined allocations for the
- * exact test to reach the configured alpha.
- *
- * There is deliberately no run-consistency gate: the exact test on block
- * medians is already spread-aware (high spread widens the CI and lifts p), so
- * benchmarks with limited resolution keep their verdicts and are annotated
- * instead of being hidden. Results saved before blocked sampling carry no
- * block medians and are skipped.
- */
-const MIN_FRESH_RUNS = 2;
-
-export const checkFreshRunReplication: BenchCheck = (baseline, candidate, config) => {
-  const bN = baseline.runMedians?.length ?? 1;
-  const cN = candidate.runMedians?.length ?? 1;
-  if (bN < MIN_FRESH_RUNS || cN < MIN_FRESH_RUNS) {
-    return {
-      ok: false,
-      reason:
-        `insufficient block replication (baseline: ${bN}, candidate: ${cN}; ` +
-        `need ≥${MIN_FRESH_RUNS} per side) — re-save with the current version`,
-    };
-  }
-
-  const alpha = config.alpha ?? 0.05;
-  const minP = minMannWhitneyP(bN, cN);
-  if (minP <= alpha) return { ok: true };
-  return {
-    ok: false,
-    reason:
-      `block counts cannot reach α=${alpha} ` +
-      `(baseline: ${bN}, candidate: ${cN}; smallest attainable p=${minP.toPrecision(2)}) — ` +
-      `add blocks`,
-  };
-};
-
-/** All per-bench checks in order. Any failure skips that bench with a reason. */
-export const BENCH_CHECKS: BenchCheck[] = [checkFreshRunReplication];
-
 // ─── Data types ──────────────────────────────────────────────────────────────
 
 export interface BenchKey {
@@ -200,7 +138,7 @@ export interface MetricChange {
   delta: number | null;
 }
 
-export interface EligibleBench {
+export interface EligibleBench extends TimeEstimate {
   kind: 'eligible';
   key: BenchKey;
   baselineP50: number;
@@ -212,21 +150,8 @@ export interface EligibleBench {
   baselineSamples: number[];
   candidateSamples: number[];
   deltaP50: number;
-  deltaP99: number;
-  p: number;
-  d: number;
-  verdict: Verdict;
-  /** Hodges-Lehmann relative delta on block medians; positive means slower. */
-  hl: number;
-  ciLow: number;
-  ciHigh: number;
-  /**
-   * Worse of the two sides' between-run resolutions (minimum detectable
-   * effect from fresh-run median spread). Above minDelta the row is annotated
-   * with limited resolution: verdicts still stand, but a neutral means "could
-   * not tell", not "no change".
-   */
-  comparisonResolution: number;
+  deltaP99: number | null;
+  warnings?: string[];
   /** Present only when both runs recorded the metric. Descriptive, no verdict. */
   gc?: MetricChange & { observed?: boolean; baselineStats?: GcStats; candidateStats?: GcStats };
   heap?: MetricChange & { source?: 'replay' };
@@ -286,21 +211,7 @@ type LegacyTrial = {
 
 type ComparableTrial = SavedResult['files'][number]['benchmarks'][number] | LegacyTrial;
 
-function trialRuns(trial: ComparableTrial): Array<{
-  name: string;
-  samples: number[];
-  p99: number;
-  batch?: boolean;
-  runMedians?: number[];
-  calibrationRates?: number[];
-  gcValue?: number;
-  gcObserved?: boolean;
-  gcStats?: GcStats;
-  heapP50?: number;
-  heapSource?: 'replay';
-  snapshot?: Snapshot;
-  error?: unknown;
-}> {
+function trialRuns(trial: ComparableTrial): Array<IndexEntry & { name: string }> {
   const alias = (trial as any).alias ?? 'anonymous';
   const runs = (trial as any).runs as Array<any> | undefined;
   const fromStats = (name: string, stats: any, error: unknown) => ({
@@ -308,6 +219,7 @@ function trialRuns(trial: ComparableTrial): Array<{
     samples: Array.isArray(stats?.samples) ? stats.samples : [],
     p99: typeof stats?.p99 === 'number' ? stats.p99 : 0,
     batch: stats?.plan?.batch,
+    warnings: samplingWarnings(stats).map((warning) => warning.message),
     ...(Array.isArray(stats?.blocks?.medians) ? { runMedians: stats.blocks.medians } : {}),
     ...(Array.isArray(stats?.blocks?.freqs) ? { calibrationRates: stats.blocks.freqs } : {}),
     ...(stats?.kind === 'gpu' ? { gpu: true } : {}),
@@ -347,6 +259,7 @@ interface IndexEntry {
   samples: number[];
   gpu?: boolean;
   batch?: boolean;
+  warnings: string[];
   runMedians?: number[];
   calibrationRates?: number[];
   gcValue?: number;
@@ -379,20 +292,7 @@ function buildIndex(result: SavedResult): Map<string, IndexEntry> {
     for (const trial of f.benchmarks) {
       for (const run of trialRuns(trial)) {
         const key = `${f.file}\0${trial.groupName ?? ''}\0${run.name}`;
-        map.set(key, {
-          p99: run.p99,
-          samples: run.samples,
-          batch: run.batch,
-          ...(run.runMedians ? { runMedians: run.runMedians } : {}),
-          ...(run.calibrationRates ? { calibrationRates: run.calibrationRates } : {}),
-          ...(run.gcValue !== undefined ? { gcValue: run.gcValue } : {}),
-          ...(run.gcObserved !== undefined ? { gcObserved: run.gcObserved } : {}),
-          ...(run.gcStats ? { gcStats: run.gcStats } : {}),
-          ...(run.heapP50 !== undefined ? { heapP50: run.heapP50 } : {}),
-          ...(run.heapSource ? { heapSource: run.heapSource } : {}),
-          ...(run.snapshot !== undefined ? { snapshot: run.snapshot } : {}),
-          ...(run.error !== undefined ? { error: run.error } : {}),
-        });
+        map.set(key, run);
       }
     }
   }
@@ -415,23 +315,7 @@ function benchKey(
   return { file, group: trial.groupName ?? trial.alias, name: runName };
 }
 
-// ─── Clock gate ──────────────────────────────────────────────────────────────
-
-/**
- * Median calibration rates must differ by more than this before normalization
- * can veto a verdict. The short probes carry a percent or two of variation;
- * below this threshold a disagreement says more about the probe than machine
- * state, and skipping would eat real verdicts.
- */
-const CALIBRATION_GATE_MIN_DIFF = 0.02;
-const CLOCK_CONFOUNDED_PREFIX = 'clock-confounded — ';
-
-/**
- * Re-judges a benchmark after calibration-rate normalization and returns a
- * skip reason when the verdicts disagree. Only applies when both sides carry
- * a valid probe for every run and their median rates differ beyond the jitter
- * guard. With similar rates, normalization would mostly add probe variation.
- */
+/** Report when adjusting for calibration changes the verdict on observed times. */
 function calibrationSensitive(
   base: IndexEntry,
   candidate: IndexEntry,
@@ -444,14 +328,15 @@ function calibrationSensitive(
     runMedians &&
     calibrationRates &&
     calibrationRates.length === runMedians.length &&
-    calibrationRates.every((rate) => rate > 0);
+    calibrationRates.every((rate) => Number.isFinite(rate) && rate > 0);
   if (!usable(base.runMedians, baselineRates) || !usable(candidate.runMedians, candidateRates))
     return undefined;
 
   const baselineRate = median(baselineRates!);
   const candidateRate = median(candidateRates!);
   const rateDiff = Math.abs(baselineRate - candidateRate) / ((baselineRate + candidateRate) / 2);
-  if (rateDiff <= CALIBRATION_GATE_MIN_DIFF) return undefined;
+  // Differences below two percent are typical probe noise.
+  if (rateDiff <= 0.02) return undefined;
 
   const normalizedTimes = (runMedians: number[], calibrationRates: number[]) =>
     runMedians.map((runMedian, i) => runMedian * calibrationRates[i]);
@@ -460,12 +345,9 @@ function calibrationSensitive(
     normalizedTimes(candidate.runMedians!, candidateRates!),
     opts
   ).verdict;
-  if (normalizedVerdict === timeVerdict) return undefined;
+  if (normalizedVerdict === 'skipped' || normalizedVerdict === timeVerdict) return undefined;
 
-  return (
-    `${CLOCK_CONFOUNDED_PREFIX}${base.gpu ? 'GPU ' : ''}${timeVerdict}→${normalizedVerdict} · ` +
-    `${baselineRate.toFixed(2)}→${candidateRate.toFixed(2)}`
-  );
+  return `${base.gpu ? 'GPU' : 'CPU'} calibration changed (${baselineRate.toFixed(2)} → ${candidateRate.toFixed(2)}). Adjusted timings would be ${normalizedVerdict}.`;
 }
 
 // ─── Core comparison ─────────────────────────────────────────────────────────
@@ -567,6 +449,11 @@ export function compare(
           continue;
         }
 
+        if (!!base.gpu !== !!run.gpu) {
+          benches.push({ kind: 'skipped', key: key_, reason: 'Cannot compare CPU and GPU timings' });
+          continue;
+        }
+
         if (
           !!(base.gcStats && base.gcStats.source !== 'replay') !==
           !!(run.gcStats && run.gcStats.source !== 'replay')
@@ -588,42 +475,28 @@ export function compare(
           continue;
         }
 
-        const benchData = {
-          baseline: { samples: base.samples, runMedians: base.runMedians },
-          candidate: { samples: run.samples, runMedians: run.runMedians },
-        };
-
-        let skipReason: string | undefined;
-        for (const check of BENCH_CHECKS) {
-          const result = check(benchData.baseline, benchData.candidate, config);
-          if (!result.ok) {
-            skipReason = result.reason;
-            break;
-          }
-        }
-
-        if (skipReason !== undefined) {
-          benches.push({ kind: 'skipped', key: key_, reason: skipReason });
+        const baselineRunMedians = base.runMedians ?? [];
+        const candidateRunMedians = run.runMedians ?? [];
+        const time = classify(baselineRunMedians, candidateRunMedians, opts);
+        if (time.verdict === 'skipped') {
+          benches.push({ kind: 'skipped', key: key_, reason: time.reason });
           continue;
         }
 
-        const baselineMedian = median(base.runMedians!);
-        const candidateMedian = median(run.runMedians!);
-        const deltaP50 = baselineMedian > 0 ? (candidateMedian - baselineMedian) / baselineMedian : 0;
-        const deltaP99 = base.p99 > 0 ? (run.p99 - base.p99) / base.p99 : 0;
-        // Verdicts test fresh-run medians: samples within a process are correlated,
-        // so pooled samples would shrink p arbitrarily without independent
-        // replication. Pooled data remains for the display columns only.
-        const time = classify(base.runMedians!, run.runMedians!, opts);
-
-        // A common-mode machine-speed difference shifts every run together,
-        // which the rank test cannot see. Require the verdict to survive
-        // normalization by each run's software calibration rate.
-        const calibrationGate = calibrationSensitive(base, run, time.verdict, opts);
-        if (calibrationGate !== undefined) {
-          benches.push({ kind: 'skipped', key: key_, reason: calibrationGate });
-          continue;
+        const baselineMedian = median(baselineRunMedians);
+        const candidateMedian = median(candidateRunMedians);
+        const warnings: string[] = [];
+        const shared = base.warnings.filter((message) => run.warnings.includes(message));
+        if (shared.length) warnings.push(`both runs ✦ ${shared.join(' ✦ ')}`);
+        for (const [side, entry] of [
+          ['baseline', base],
+          ['candidate', run],
+        ] as const) {
+          const unique = entry.warnings.filter((message) => !shared.includes(message));
+          if (unique.length) warnings.push(`${side} ✦ ${unique.join(' ✦ ')}`);
         }
+        const calibration = calibrationSensitive(base, run, time.verdict, opts);
+        if (calibration) warnings.push(calibration);
 
         const gc =
           base.gcObserved === run.gcObserved &&
@@ -640,22 +513,14 @@ export function compare(
           candidateP50: candidateMedian,
           baselineP99: base.p99,
           candidateP99: run.p99,
-          baselineRunMedians: base.runMedians!,
-          candidateRunMedians: run.runMedians!,
+          baselineRunMedians,
+          candidateRunMedians,
           baselineSamples: base.samples,
           candidateSamples: run.samples,
-          deltaP50,
-          deltaP99,
-          p: time.p,
-          d: time.d,
-          verdict: time.verdict,
-          hl: time.hl,
-          ciLow: time.ciLow,
-          ciHigh: time.ciHigh,
-          comparisonResolution: Math.max(
-            comparisonResolution(base.runMedians!),
-            comparisonResolution(run.runMedians!)
-          ),
+          deltaP50: candidateMedian / baselineMedian - 1,
+          deltaP99: base.p99 > 0 && run.p99 > 0 ? run.p99 / base.p99 - 1 : null,
+          ...time,
+          ...(warnings.length ? { warnings } : {}),
           ...(gc
             ? {
                 gc: run.gcObserved
@@ -710,6 +575,7 @@ function deltaColor(delta: number, significant: boolean): string {
 function verdictStyle(verdict: Verdict): { color: string; symbol: string } {
   if (verdict === 'faster') return { color: GREEN, symbol: '▲' };
   if (verdict === 'slower') return { color: RED, symbol: '▼' };
+  if (verdict === 'inconclusive') return { color: YELLOW, symbol: '?' };
   return { color: GRAY, symbol: '■' };
 }
 
@@ -735,7 +601,7 @@ export function printCompareReport(result: CompareResult, config: LabsConfig): v
   if (result.environmentFailures.length > 0) {
     console.log(`${RED}✖ cannot compare — environment check failed${RESET}`);
     for (const reason of result.environmentFailures) {
-      console.log(`  ${DIM}· ${reason}${RESET}`);
+      console.log(`  ${DIM}✦ ${reason}${RESET}`);
     }
     console.log('');
     return;
@@ -834,7 +700,7 @@ export function printCompareReport(result: CompareResult, config: LabsConfig): v
       `${GRAY}${'  ' + 'bench'.padEnd(nameCol + 2)}` +
       ` ${'baseline'.padStart(TIME_COL)}` +
       ` ${'candidate'.padStart(TIME_COL)}` +
-      ` ${'Δp50'.padStart(DELTA_COL)}` +
+      ` ${'change'.padStart(DELTA_COL)}` +
       ` ${'Δp99'.padStart(DELTA_COL)}` +
       ` ${'p'.padStart(P_COL)}` +
       ` ${`Δ ${(100 * (1 - config.alpha)).toFixed(0)}% CI`.padStart(CI_COL)}` +
@@ -857,7 +723,7 @@ export function printCompareReport(result: CompareResult, config: LabsConfig): v
       if (bench.key.group !== lastGroup) {
         lastGroup = bench.key.group;
         if (lastGroup && lastGroup !== bench.key.name) {
-          console.log(`  • ${lastGroup}`);
+          console.log(`  ✦ ${lastGroup}`);
           console.log(`  ${DARK_GRAY}${'-'.repeat(totalWidth - 2)}${RESET}`);
         }
       }
@@ -879,9 +745,9 @@ export function printCompareReport(result: CompareResult, config: LabsConfig): v
 
       const sig = bench.p <= config.alpha;
       const { color, symbol } = verdictStyle(bench.verdict);
-      const neutral = bench.verdict === 'neutral';
-      const dp50Color = neutral ? DIM : bench.verdict === 'faster' ? GREEN : RED;
-      const dp99Color = neutral ? DIM : deltaColor(bench.deltaP99, sig);
+      const neutral = bench.verdict === 'neutral' || bench.verdict === 'inconclusive';
+      const changeColor = neutral ? DIM : bench.verdict === 'faster' ? GREEN : RED;
+      const dp99Color = neutral || bench.deltaP99 === null ? DIM : deltaColor(bench.deltaP99, sig);
       const pColor = neutral ? DIM : WHITE;
       const hasLimitedResolution = bench.comparisonResolution > config.minDelta;
       if (hasLimitedResolution) sawLimitedResolution = true;
@@ -891,12 +757,13 @@ export function printCompareReport(result: CompareResult, config: LabsConfig): v
         `  ${color}${symbol}${RESET} ${WHITE}${name}${RESET}` +
           ` ${GRAY}${formatTime(bench.baselineP50).padStart(TIME_COL)}${RESET}` +
           ` ${GRAY}${formatTime(bench.candidateP50).padStart(TIME_COL)}${RESET}` +
-          ` ${dp50Color}${formatDelta(bench.deltaP50).padStart(DELTA_COL)}${RESET}` +
-          ` ${dp99Color}${formatDelta(bench.deltaP99).padStart(DELTA_COL)}${RESET}` +
+          ` ${changeColor}${formatDelta(bench.hl).padStart(DELTA_COL)}${RESET}` +
+          ` ${dp99Color}${(bench.deltaP99 === null ? '—' : formatDelta(bench.deltaP99)).padStart(DELTA_COL)}${RESET}` +
           ` ${pColor}${formatP(bench.p).padStart(P_COL)}${RESET}` +
           ` ${neutral ? DIM : WHITE}${formatCI(bench.ciLow, bench.ciHigh).padStart(CI_COL)}${RESET}`
       );
 
+      for (const warning of bench.warnings ?? []) console.log(`    ${YELLOW}⚠ ${warning}${RESET}`);
       const dist = renderDistributions(bench.baselineSamples, bench.candidateSamples, TIME_COL);
       const resolutionMark = hasLimitedResolution
         ? `${' '.repeat(1 + DELTA_COL + 1 + DELTA_COL + 1 + P_COL + 1)}` +
@@ -919,7 +786,7 @@ export function printCompareReport(result: CompareResult, config: LabsConfig): v
           ['baseline', bench.gc.baselineStats],
           ['candidate', bench.gc.candidateStats],
         ] as const) {
-          if (!stats) continue;
+          if (!stats?.count && !stats?.boundaryUncertain) continue;
           const share = formatGcCost(stats)?.share ?? '—';
           const spike = formatGcSpike(stats);
           const events = formatGcEvents(stats);
@@ -940,7 +807,7 @@ export function printCompareReport(result: CompareResult, config: LabsConfig): v
 
     if (sawLimitedResolution) {
       console.log(
-        `${YELLOW}⚠ Limited resolution:${RESET} ${DIM}Neutral results are inconclusive at the shown resolution.${RESET}`
+        `${YELLOW}⚠ Limited resolution:${RESET} ${DIM}Smaller changes may have gone undetected.${RESET}`
       );
       console.log('');
     }
@@ -961,23 +828,9 @@ export function printCompareReport(result: CompareResult, config: LabsConfig): v
 
   if (skipped.length > 0) {
     console.log(`\n${YELLOW}skipped (${skipped.length})${RESET}`);
-    const calibrationSensitiveSkips = skipped.filter((b) =>
-      b.reason.startsWith(CLOCK_CONFOUNDED_PREFIX)
-    );
-    const otherSkipped = skipped.filter((b) => !b.reason.startsWith(CLOCK_CONFOUNDED_PREFIX));
-
-    if (calibrationSensitiveSkips.length > 0) {
-      console.log(`  ${YELLOW}clock-confounded${RESET}`);
-      for (const b of calibrationSensitiveSkips) {
-        const label = truncate(b.key.name || b.key.group || 'anonymous');
-        const detail = b.reason.slice(CLOCK_CONFOUNDED_PREFIX.length);
-        console.log(`  ${DIM}· ${label}${RESET}  ${YELLOW}${detail}${RESET}`);
-      }
-    }
-
-    for (const b of otherSkipped) {
+    for (const b of skipped) {
       const label = truncate(b.key.name || b.key.group || 'anonymous');
-      console.log(`  ${DIM}· ${label}${RESET}  ${YELLOW}${b.reason}${RESET}`);
+      console.log(`  ${DIM}✦ ${label}${RESET}  ${YELLOW}${b.reason}${RESET}`);
     }
   }
 
@@ -990,7 +843,7 @@ export function printCompareReport(result: CompareResult, config: LabsConfig): v
         b.key.group && b.key.group !== b.key.name
           ? `${b.key.group} > ${b.key.name || 'anonymous'}`
           : b.key.name || 'anonymous';
-      console.log(`  ${DIM}· ${label}${RESET}`);
+      console.log(`  ${DIM}✦ ${label}${RESET}`);
     }
   }
 
@@ -1001,7 +854,7 @@ export function printCompareReport(result: CompareResult, config: LabsConfig): v
         b.key.group && b.key.group !== b.key.name
           ? `${b.key.group} > ${b.key.name || 'anonymous'}`
           : b.key.name || 'anonymous';
-      console.log(`  ${DIM}· ${label}${RESET}`);
+      console.log(`  ${DIM}✦ ${label}${RESET}`);
     }
   }
 
@@ -1009,7 +862,8 @@ export function printCompareReport(result: CompareResult, config: LabsConfig): v
 
   const faster = eligible.filter((b) => b.verdict === 'faster').length;
   const slower = eligible.filter((b) => b.verdict === 'slower').length;
-  const neutral = eligible.length - faster - slower;
+  const inconclusive = eligible.filter((b) => b.verdict === 'inconclusive').length;
+  const neutral = eligible.length - faster - slower - inconclusive;
 
   const parts: string[] = [];
   if (changed.length > 0) parts.push(`${RED}${changed.length} changed${RESET}`);
@@ -1017,6 +871,7 @@ export function printCompareReport(result: CompareResult, config: LabsConfig): v
   if (faster > 0) parts.push(`${GREEN}${faster} faster${RESET}`);
   if (slower > 0) parts.push(`${RED}${slower} slower${RESET}`);
   if (neutral > 0) parts.push(`${DIM}${neutral} neutral${RESET}`);
+  if (inconclusive > 0) parts.push(`${YELLOW}${inconclusive} inconclusive${RESET}`);
   if (skipped.length > 0) parts.push(`${YELLOW}${skipped.length} skipped${RESET}`);
 
   console.log(`\n${BOLD}summary${RESET}  ${parts.join('  ')}`);

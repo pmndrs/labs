@@ -3,7 +3,7 @@ import * as histogramFmt from '../bench/format/histogram.ts';
 import { formatGcColumns } from '../bench/format/gc.ts';
 import { optimizationRows } from '../bench/format/optimization.ts';
 import type { LabsConfig } from '../config.ts';
-import { calibrationExplainedFraction, comparisonResolution } from '../stats.ts';
+import { calibrationExplainedFraction, comparisonResolution, timingProblem } from '../stats.ts';
 import {
   isEnvironmentStable,
   type SavedBenchmarkRun,
@@ -38,20 +38,9 @@ type RunEntry = {
   color: string;
   message: string;
   advice: string;
-  tiers?: string;
 };
 
-/** Blocks of a GPU bench that ran at a lower clock than the fastest block, or changed clock inside. */
-export function gpuClockShifts(stats: { blocks?: { freqs: number[]; spreads?: number[] } }): number {
-  const { freqs = [], spreads = [] } = stats.blocks ?? {};
-  const top = Math.max(...freqs);
-  return freqs.filter((rate, i) => rate < top * 0.9 || (spreads[i] ?? 0) > 0.1).length;
-}
-
-/**
- * Report status for one run, shared by the report and the live progress view.
- * Only the most serious problem is reported, with advice on what to do about it.
- */
+/** Report benchmark diagnostics alongside the precision of the recorded medians. */
 export function runStatus(
   trial: SavedBenchmarkTrial,
   run: SavedBenchmarkRun,
@@ -65,7 +54,9 @@ export function runStatus(
     | 'optimized-out'
     | 'nondeterministic'
     | 'unsettled'
+    | 'timing-shift'
     | 'gpu-clock'
+    | 'invalid-timing'
     | 'clock-resolution'
     | 'mixed-tiers'
     | 'deoptimized'
@@ -90,54 +81,36 @@ export function runStatus(
   const stats = run.stats;
   if (!stats)
     return {
-      symbol: '·',
+      symbol: '✦',
       problem: 'unmeasured',
       message: 'No measurements available',
       advice: '',
     };
-  if (isLikelyOptimizedOut(stats, trial.gcMode, noop))
-    return {
-      symbol: '⚠',
-      problem: 'optimized-out',
-      message: 'likely optimized out',
-      advice: 'return the result',
-    };
-  const warning = samplingWarning(stats);
-  if (warning && !stats.varyingOutput) return { symbol: '⚠', ...warning, advice: '' };
-  if (stats.kind === 'gpu') {
-    // The GPU clock settles at one of a few levels per process and can move
-    // mid-block. Blocks probed slower than the fastest, or split inside, ran at
-    // another level. A minority leaves the median of blocks intact.
-    const shifted = gpuClockShifts(stats);
-    const total = stats.blocks?.freqs.length ?? 0;
-    if (stats.unsettled || shifted * 2 >= Math.max(total, 1))
-      return {
-        symbol: '⚠',
-        problem: 'gpu-clock',
-        message: `GPU clock shifted (${shifted}/${total})`,
-        advice: '',
-      };
-  }
-  if (stats.varyingOutput)
-    return {
-      symbol: '⚠',
-      problem: 'nondeterministic',
-      message: 'results change between runs',
-      advice: 'make the work deterministic',
-    };
   const medians = stats.blocks?.medians ?? [];
-  const resolution = medians.length >= 2 ? comparisonResolution(medians) : undefined;
+  const resolution =
+    medians.length >= 2 && !timingProblem(medians) ? comparisonResolution(medians) : undefined;
   const precision =
     resolution === undefined
       ? ''
       : `min detectable change ±${Number((resolution * 100).toPrecision(2))}%`;
-  if (stats.kind !== 'gpu' && stats.unsettled)
+  const warning = samplingWarning(stats);
+  const detail = warning ? ` ✦ ${warning.message}` : '';
+  if (isLikelyOptimizedOut(stats, trial.gcMode, noop))
     return {
       symbol: '⚠',
-      problem: 'unsettled',
-      message: 'timings varied at the end of warm-up' + (precision ? ` · ${precision}` : ''),
+      problem: 'optimized-out',
+      message: 'likely optimized out' + detail,
       minDetectableChange: resolution,
-      advice: '',
+      advice: 'return the result',
+    };
+  if (warning)
+    return {
+      symbol: '⚠',
+      problem: warning.problem,
+      message:
+        warning.message + (warning.problem === 'unsettled' && precision ? ` ✦ ${precision}` : ''),
+      minDetectableChange: resolution,
+      advice: stats.varyingOutput ? 'make the work deterministic' : '',
     };
   if (resolution !== undefined && resolution > minDelta) {
     // Probe readings that track the run medians point at the machine, not the bench
@@ -172,8 +145,15 @@ function entries(result: SavedResult, config: LabsConfig): RunEntry[] {
           (file.context ?? result.context)?.noop,
           config.minDelta
         );
-        const tiers = samplingTiers(run.error === undefined ? run.stats?.optimization : undefined);
-        const summary = problem === 'late-optimization' || problem === 'tier-drop' ? '' : message;
+        const summary =
+          problem === 'late-optimization' || problem === 'tier-drop'
+            ? [
+                problem === 'late-optimization'
+                  ? 'optimized mid-run'
+                  : 'optimization dropped mid-run',
+                ...message.split(' ✦ ').slice(1),
+              ].join(' ✦ ')
+            : message;
         return {
           file: file.file,
           group: trial.groupName ?? '',
@@ -184,7 +164,6 @@ function entries(result: SavedResult, config: LabsConfig): RunEntry[] {
           color: symbol === '✗' ? RED : symbol === '⚠' ? YELLOW : GREEN,
           message: summary,
           advice,
-          ...(tiers.length > 1 && problem !== 'mixed-tiers' ? { tiers: tiers.join('  ') } : {}),
         };
       })
     )
@@ -262,23 +241,6 @@ function consistency(
   canvas.put(y + 3, x + half, duration(high), GRAY, width - half, true);
 }
 
-function warmupHeading(stats: SavedBenchmarkRun['stats']) {
-  const parts: Array<{ text: string; color: string }> = [];
-  const tiers = samplingTiers(stats?.optimization);
-  for (const label of tiers.length > 1 ? ['Mixed'] : tiers)
-    parts.push({
-      text: label,
-      color:
-        label === 'Mixed' ||
-        label.includes(' → ') ||
-        label.includes('deopt') ||
-        (stats?.optimization?.target === 'TurboFan' && label.split(' ')[0] !== 'TurboFan')
-          ? YELLOW
-          : CYAN,
-    });
-  return parts;
-}
-
 function details(entry: RunEntry | undefined, width: number, state: TerminalViewState): string[] {
   const colors = state.colors !== false;
   const canvas = new TerminalCanvas(width);
@@ -289,33 +251,32 @@ function details(entry: RunEntry | undefined, width: number, state: TerminalView
   const stats = entry.run.error === undefined ? entry.run.stats : undefined;
   const badge = clockBadge(stats?.kind === 'gpu');
   const title = `${entry.symbol} ${badge.text} ${entry.name}`;
-  const metrics = warmupHeading(stats);
-  const summaryWidth = textWidth(metrics.map(({ text }) => text).join('  '));
-  const inlineSummary =
-    summaryWidth > 0 && summaryWidth + 2 + Math.min(textWidth(title), 16) <= width;
-  canvas.put(0, 0, title, BOLD, inlineSummary ? width - summaryWidth - 2 : width);
+  const tiers = samplingTiers(stats?.optimization);
+  const tier = tiers.length > 1 ? 'Mixed tiers' : tiers[0];
+  const tierWidth = tier ? textWidth(tier) : 0;
+  const inlineTier = tierWidth + 2 + Math.min(textWidth(title), 16) <= width;
+  canvas.put(0, 0, title, BOLD, tier && inlineTier ? width - tierWidth - 2 : width);
   canvas.put(0, 0, entry.symbol, entry.color, 1);
   canvas.put(0, 2, badge.text, badge.style, 5);
   let y = 1;
-  if (summaryWidth > width) {
-    for (const { text, color } of metrics) canvas.put(y++, 0, text, color, width, true);
-  } else if (metrics.length) {
-    const row = inlineSummary ? 0 : y++;
-    let x = width - summaryWidth;
-    for (const { text, color } of metrics) {
-      canvas.put(row, x, text, color);
-      x += textWidth(text) + 2;
-    }
+  if (tier) {
+    const warn =
+      tiers.length > 1 ||
+      tier.includes(' → ') ||
+      tier.includes('deopt') ||
+      (stats?.optimization?.target === 'TurboFan' && tier !== 'TurboFan');
+    canvas.put(inlineTier ? 0 : y++, 0, tier, warn ? YELLOW : CYAN, width, true);
   }
   const advice = entry.advice ? ` ✦ ${entry.advice}` : '';
-  if (textWidth(entry.message + advice) <= width) {
+  if (textWidth(entry.message + advice) > width) {
+    for (const message of entry.message.split(' ✦ ')) {
+      for (const line of wrapText(message, width)) canvas.put(y++, 0, line, entry.color);
+    }
+    for (const line of wrapText(advice.trim(), width)) canvas.put(y++, 0, line, GRAY);
+  } else if (entry.message || advice) {
     canvas.put(y, 0, entry.message, entry.color);
     canvas.put(y++, textWidth(entry.message), advice, GRAY);
-  } else {
-    for (const message of wrapText(entry.message, width)) canvas.put(y++, 0, message, entry.color);
-    for (const line of wrapText(advice.trim(), width)) canvas.put(y++, 0, line, GRAY);
   }
-  if (entry.tiers) for (const line of wrapText(entry.tiers, width)) canvas.put(y++, 0, line, YELLOW);
   if (!stats) return canvas.lines(colors);
   y++;
   const range = (
@@ -432,8 +393,7 @@ function details(entry: RunEntry | undefined, width: number, state: TerminalView
   }
   if (stats.optimization && !stats.optimization.mode) {
     y++;
-    const { kind, plan, optimization } = stats;
-    for (const { label, value } of optimizationRows({ kind, plan, optimization })) {
+    for (const { label, value } of optimizationRows(stats)) {
       for (const line of wrapText(`${label.padEnd(12)}${value}`, width)) {
         canvas.put(y++, 0, line, GRAY);
       }
@@ -458,7 +418,7 @@ export function renderRunView(
   const selected = Math.max(0, Math.min(benches.length - 1, state.selected));
   const colors = state.colors !== false;
   if (width < 39 || height < 12) {
-    canvas.put(0, 0, 'resize to 40×12 · q exit', GRAY);
+    canvas.put(0, 0, 'resize to 40×12 ✦ q exit', GRAY);
     return {
       lines: [...canvas.lines(colors), ...Array<string>(height - 1).fill('')],
       selected,
