@@ -224,6 +224,7 @@ Results show FPS, frame time percentiles, long frames, and stutter. The graph ov
 
 ## Guarantees
 
+- Labs measures CPU work with the runtime clock and GPU passes with timestamp queries.
 - Labs warms up microbenchmarks until typical timings settle. If time runs out first, Labs continues with a warning.
 - Labs replays each action once at a fixed time step. Comparisons require matching arguments, settings, input order and render sizes.
 - Labs checks warmed calls against clock resolution, batches fast calls by default and warns when samples are too short.
@@ -406,7 +407,7 @@ Use `.dense_range('size', 8, 32, 8)` for evenly spaced sizes (8, 16, 24, 32). La
 
 </details>
 
-For output snapshots, see [Test correctness](#test-correctness). For GPU passes and self-timed work, see the [GPU example](examples/gpu).
+For output snapshots, see [Test correctness](#test-correctness). For WebGPU passes, see the [GPU example](examples/gpu).
 
 #### Dead code elimination (DCE)
 

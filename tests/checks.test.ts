@@ -177,18 +177,29 @@ describe('checking results', () => {
     ).rejects.toThrow('one snapshot source');
   });
 
-  it('gives manual-timing benches nothing to snapshot', async () => {
-    let seen: unknown = 'unset';
-
+  it('treats numbers returned by the workload as results', async () => {
+    let clock = 0;
     const stats = await measure(
       function* () {
-        seen = yield { budget: 'manual', manual: () => 1 };
+        const value = yield async () => {
+          clock += 50;
+          return 1;
+        };
+        return value;
       },
-      { ...fast, min_samples: 2, max_samples: 3 }
+      {
+        now: () => clock,
+        batch: false,
+        gc: false,
+        warmup_samples: 0,
+        min_samples: 3,
+        max_samples: 3,
+        min_cpu_time: 0,
+      }
     );
 
-    expect(seen).toBeUndefined();
-    expect(stats.snapshot).toBeUndefined();
+    expect(stats.snapshot).toBe(1);
+    expect(stats.samples).toEqual([50, 50, 50]);
   });
 
   it('records a failed check as an assertion error with no stats', async () => {

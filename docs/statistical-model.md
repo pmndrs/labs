@@ -20,7 +20,7 @@ Labs reports `steadyState` only when every block settles, the clock can resolve 
 - **Eligibility** requires one match per side with the same arguments, CPU model, architecture, runtime, clock, batching and GC observation. Frame replays also require matching settings, inputs and render sizes.
 - **Outcome** counts worker and benchmark failures on either side, even when timings cannot be compared. Failures and changed outputs take priority over slowdowns, then incomplete comparisons, then passes. Warnings preserve valid verdicts.
 
-Labs fingerprints arguments before setup. Rerun older parameterized benchmarks without fingerprints and nested suites saved without directory names.
+Labs fingerprints arguments before setup and records the clock used for each measurement. Rerun older results if Labs cannot verify the path, arguments or timing source.
 
 ## Microbenchmark verdicts
 

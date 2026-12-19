@@ -106,78 +106,7 @@ describe('observed optimization tiers', () => {
     }
   );
 
-  it.each([true, false])('bounds self-timed preparation with warmup enabled %s', (enabled) => {
-    const output = spawnSync(
-      process.execPath,
-      [
-        '--allow-natives-syntax',
-        '--input-type=module',
-        '--eval',
-        `import { measure } from ${JSON.stringify(new URL('../src/bench/lib/measure.ts', import.meta.url).href)};
-      let clock = 0, calls = 0;
-      async function work() {
-        clock += calls === 0 ? 1e6 : 150e6;
-        calls++;
-        return 150e6;
-      }
-      const stats = await measure(function* () { yield { time: work }; }, {
-        batch: false, heap: false, min_samples: 1, max_samples: 1, min_cpu_time: 0,
-        warmup_time: ${enabled ? 100e6 : 0}, warmup_samples: ${enabled ? 1 : 0},
-        warmup_window: 1, warmup_settle: 0,
-        now: () => clock, gc: false,
-      });
-      console.log(JSON.stringify({ warmupCalls: calls - stats.ticks, samples: stats.samples }));`,
-      ],
-      { encoding: 'utf8', timeout: 30_000 }
-    );
-    expect(output.status, output.stderr || output.error?.message).toBe(0);
-    expect(JSON.parse(output.stdout)).toEqual({
-      warmupCalls: enabled ? 2 : 1,
-      samples: [150e6],
-    });
-  });
-
-  it.each([true, false])('settles self-timed results after compilation when stable=%s', (stable) => {
-    const output = spawnSync(
-      process.execPath,
-      [
-        '--allow-natives-syntax',
-        '--input-type=module',
-        '--eval',
-        `import { measure } from ${JSON.stringify(new URL('../src/bench/lib/measure.ts', import.meta.url).href)};
-      let clock = 0, calls = 0;
-      const stats = await measure(function* () {
-        yield { time: async () => {
-          clock += 100000;
-          calls++;
-          return ${stable ? 'clock < 50e6 ? 300000 : 100000' : '100000 * 1.02 ** calls'};
-        } };
-      }, {
-        now: () => clock, gc: false, heap: false,
-        warmup_settle: 50e6, warmup_time: 100e6,
-        min_samples: 10, max_samples: 10, min_cpu_time: 0,
-      });
-      console.log(JSON.stringify({ preparedAt: clock - stats.ticks * 100000, stats }));`,
-      ],
-      { encoding: 'utf8', timeout: 30_000 }
-    );
-    expect(output.status, output.stderr || output.error?.message).toBe(0);
-    const { preparedAt, stats } = JSON.parse(output.stdout);
-    expect(stats.optimization.target).toBe('TurboFan');
-    expect(stats.optimization.benchmark[0].tier).toBe('TurboFan');
-    if (stable) {
-      expect(preparedAt).toBeGreaterThanOrEqual(50e6);
-      expect(preparedAt).toBeLessThan(100e6);
-      expect(stats.samples).toEqual(Array(10).fill(100000));
-      expect(stats.unsettled).toBeUndefined();
-    } else {
-      expect(preparedAt).toBe(100e6);
-      expect(stats.samples).toHaveLength(10);
-      expect(stats.unsettled).toBe(true);
-    }
-  });
-
-  it('pairs self-timed preparation calls with parameter setup and cleanup', () => {
+  it('pairs async preparation calls with parameter setup and cleanup', () => {
     const output = spawnSync(
       process.execPath,
       [
@@ -188,7 +117,7 @@ describe('observed optimization tiers', () => {
       let clock = 0, inputs = 0, calls = 0, cleanups = 0, pending = false;
       const stats = await measure(function* () {
         yield {
-          time: async (input) => {
+          bench: async (input) => {
             if (pending || input !== calls + 1) throw new Error('unpaired setup or cleanup');
             pending = true;
             calls++;

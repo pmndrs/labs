@@ -41,7 +41,6 @@ export function defaults(opts: any, clock?: ReturnType<typeof calibrateClock>): 
   opts.now ??= now;
   opts.heap ??= null;
   opts.params ??= {};
-  opts.manual ??= false;
   opts.sample_gc ??= false;
   opts.$counters ??= false;
   opts.concurrency ??= tuning.concurrency;

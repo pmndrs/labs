@@ -21,7 +21,7 @@ import { batchSize, defaults } from './constants.ts';
 import { calibrateClock, clockWarning } from './clock.ts';
 import { createWarmup, isWarmupDone, recordWarmup, samplingShift } from './warmup.ts';
 import { memoryPass } from './memory.ts';
-import { freshShader, gpuScope, gpuPass, meterAllocations } from './gpu.ts';
+import { freshShader, gpuScope, gpuPass, meterAllocations, type TimedPass } from './gpu.ts';
 import { GcObservation, GcScope } from './gc.ts';
 import { optimization, optimizationClock } from './optimization.ts';
 
@@ -116,7 +116,7 @@ async function finishGenerator(
  * measurement it receives the first untimed result. The snapshot comes from
  * the yielded object's `snapshot` hook or the generator's return value.
  */
-export async function benchGenerator(gen: (...args: any[]) => any, opts: any = {}): Promise<Stats> {
+async function benchGenerator(gen: (...args: any[]) => any, opts: any = {}): Promise<Stats> {
   const replay = opts.$frames && (await planFrames(opts.$frames, opts));
   const gpu = gpuScope(!!replay);
   const device = opts.$gpu ? await gpu.get() : undefined;
@@ -144,43 +144,43 @@ export async function benchGenerator(gen: (...args: any[]) => any, opts: any = {
       return await finishGenerator(g, stats);
     }
 
-    // A GPU bench yields a pass to fill, or its own GPU time
-    let gpuTimed = false;
-    // What setup built. The timing wrapper then adds readback buffers of its own.
-    const resident = meter?.bytes() ?? 0;
-    let harness = 0;
-    if (device && n.value && 'object' === typeof n.value) {
-      if (n.value.compute || n.value.render) n.value = { ...n.value, time: gpuPass(device, n.value) };
-      else if (n.value.time) {
-        const time = n.value.time;
-        const counted = Object.assign(() => (counted.calls++, time()), { calls: 0 });
-        n.value = { ...n.value, time: counted };
+    const work = n.value;
+    if (work && typeof work === 'object' && ('time' in work || 'manual' in work))
+      throw new TypeError(
+        device
+          ? 'Custom timers are unsupported. Yield a compute or render pass.'
+          : 'Custom timers are unsupported. Yield the function to measure.'
+      );
+    if (!work?.heap && null != work?.heap) opts.heap = false;
+    opts.concurrency ??= work?.concurrency ?? opts.args?.concurrency;
+    if (!work?.counters && null != work?.counters) opts.$counters = false;
+    if (work?.before) opts.before = work.before;
+    if (work?.after) opts.after = work.after;
+
+    if (device && meter) {
+      if (
+        n.done ||
+        !(typeof work?.compute === 'function' || (work?.render && typeof work.draw === 'function'))
+      )
+        throw new TypeError('expected a GPU bench to yield { compute } or { render, draw }');
+
+      const resident = meter.bytes();
+      const pass = gpuPass(device, work);
+      const harness = meter.bytes() - resident;
+      let stats: Stats;
+      try {
+        stats = await benchFn(pass, opts);
+        stats.vram = {
+          resident,
+          perPass: (meter.stop() - resident - harness) / Math.max(1, pass.encodes),
+        };
+      } finally {
+        await pass.finish();
       }
-      gpuTimed = !!n.value.time;
-    }
-    if (device && !gpuTimed) {
-      throw new TypeError('expected a GPU bench to yield { compute }, { render, draw } or { time }');
-    }
-    {
-      if (gpuTimed) {
-        harness = meter!.bytes() - resident;
-        // The CPU heap is idle while the GPU runs, so GC observation has no subject
-        opts.sample_gc = false;
-        // The GPU clock climbs over tens of milliseconds of continuous load, and
-        // passes agree long before that at whatever level it started from
-        opts.warmup_settle = Math.max(opts.warmup_settle ?? 0, 5e7);
-        opts.warmup_time = Math.max(opts.warmup_time ?? 0, 2e8);
-      }
+      return await finishGenerator(g, stats);
     }
 
-    let $fn = n.value;
-    if (!n.value?.heap && null != n.value?.heap) opts.heap = false;
-    opts.concurrency ??= n.value?.concurrency ?? opts.args?.concurrency;
-    if (!n.value?.counters && null != n.value?.counters) opts.$counters = false;
-    if (n.value?.before) opts.before = n.value.before;
-    if (n.value?.after) opts.after = n.value.after;
-
-    const hook = n.value?.snapshot;
+    const hook = work?.snapshot;
     if (hook !== undefined && 'function' !== typeof hook)
       throw new TypeError('expected snapshot to be a function');
 
@@ -194,43 +194,19 @@ export async function benchGenerator(gen: (...args: any[]) => any, opts: any = {
       snapshot = toSnapshot(output);
     };
 
-    if (n.done || 'fn' !== kind($fn)) {
-      // Manual benches time themselves and return durations. `time` is the
-      // documented name, `manual` with a budget the earlier one.
-      const manual = n.value?.time || n.value?.manual;
-      $fn = n.value?.bench || manual;
-      if ('fn' !== kind($fn, true))
-        throw new TypeError('expected benchmarkable yield from generator');
-
+    const fn = kind(work) === 'fn' ? work : work?.bench;
+    if (n.done || kind(fn, true) !== 'fn')
+      throw new TypeError('expected benchmarkable yield from generator');
+    if (fn.length) {
       opts.params ??= {};
-      const params: number = $fn.length;
-      opts.manual = !manual ? false : 'manual' !== n.value.budget ? 'real' : 'manual';
-
-      for (let o = 0; o < params; o++) {
-        opts.params[o] = n.value[o];
-        if ('fn' !== kind(n.value[o]))
-          throw new TypeError('expected function for benchmark parameter');
+      for (let i = 0; i < fn.length; i++) {
+        if (kind(work[i]) !== 'fn') throw new TypeError('expected function for benchmark parameter');
+        opts.params[i] = work[i];
       }
     }
 
-    const stats = await benchFn($fn, opts);
-    // Tier records describe the JavaScript that submitted the passes, not the
-    // shader the GPU ran, so GPU time carries none
-    if (gpuTimed) delete stats.optimization;
-    const allocated = meter?.stop() ?? 0;
-    // Every encode allocates, including the ones left in flight when sampling
-    // stopped, and those finish before anything else uses the device
-    const vram = gpuTimed
-      ? {
-          resident,
-          perPass:
-            (allocated - resident - harness) /
-            Math.max(1, n.value.time.encodes ?? n.value.time.calls),
-        }
-      : undefined;
-    if (gpuTimed) await n.value.time.finish?.();
-    stats.kind = gpuTimed ? 'gpu' : 'yield';
-    if (vram) stats.vram = vram;
+    const stats = await benchFn(fn, opts);
+    stats.kind = 'yield';
     return await finishGenerator(g, stats, first, snapshot);
   } finally {
     // A throw anywhere above must not leave the device patched for the next case
@@ -252,8 +228,20 @@ export async function benchGenerator(gen: (...args: any[]) => any, opts: any = {
  * in a separate pass. The generated source is attached as `debug` on the
  * returned stats.
  */
-export async function benchFn(fn: (...args: any[]) => any, options: any = {}): Promise<Stats> {
+async function benchFn(
+  work: ((...args: any[]) => any) | TimedPass,
+  options: MeasureOptions
+): Promise<Stats> {
   const opts = samplingOptions(options);
+  const gpu = typeof work !== 'function';
+  const fn = gpu ? work.sample : work;
+  if (gpu) {
+    opts.sample_gc = false;
+    opts.concurrency = 1;
+    // GPU clocks take tens of milliseconds of sustained load to settle.
+    opts.warmup_settle = Math.max(options.warmup_settle ?? 0, 5e7);
+    opts.warmup_time = Math.max(options.warmup_time ?? 0, 2e8);
+  }
   if (opts.before && 'function' !== typeof opts.before)
     throw new TypeError('expected before to be a function');
   if (opts.after && 'function' !== typeof opts.after)
@@ -262,8 +250,8 @@ export async function benchFn(fn: (...args: any[]) => any, options: any = {}): P
   if (hasHooks && opts.concurrency !== 1)
     throw new TypeError('expected concurrency: 1 with before or after hooks');
 
-  if (opts.batch === true && (hasHooks || opts.manual))
-    throw new TypeError('batching requires a clock-timed benchmark without per-call hooks');
+  if (opts.batch === true && (hasHooks || gpu))
+    throw new TypeError('batching requires a CPU benchmark without per-call hooks');
 
   const now: () => number = opts.now;
   const consume = opts.$consume ?? do_not_optimize;
@@ -273,7 +261,7 @@ export async function benchFn(fn: (...args: any[]) => any, options: any = {}): P
   const deadline = started + opts.warmup_time;
   // Reserve most of the budget for the loop that will actually record samples.
   let warmup = createWarmup(
-    opts.manual ? deadline : started + opts.warmup_time / 5,
+    gpu ? deadline : started + opts.warmup_time / 5,
     opts.warmup_samples,
     started + opts.warmup_settle
   );
@@ -306,16 +294,15 @@ export async function benchFn(fn: (...args: any[]) => any, options: any = {}): P
 
     if ((async = r instanceof Promise)) {
       first = await r;
-      if (!opts.manual && first !== void 0) consume(first);
+      if (!gpu && first !== void 0) consume(first);
       t1 = now();
     } else {
       first = r;
-      if (!opts.manual && r !== void 0) consume(r);
+      if (!gpu && r !== void 0) consume(r);
       t1 = now();
     }
 
-    // Manual benchmarks return durations instead of results.
-    if (!opts.manual && opts.$first) await opts.$first(first);
+    if (!gpu && opts.$first) await opts.$first(first);
 
     if (opts.after) {
       const result = opts.after();
@@ -324,7 +311,7 @@ export async function benchFn(fn: (...args: any[]) => any, options: any = {}): P
 
     // Collect once before warming the workload. A collection can invalidate optimized code.
     if (opts.gc) opts.gc();
-    recordWarmup(warmup, opts.manual ? (first as number) : t1 - t0, 1, opts, now());
+    recordWarmup(warmup, gpu ? (first as number) : t1 - t0, 1, opts, now());
     workload = observeWorkload(optimization?.tier(fn), now());
     async function warmCalls(limit: number) {
       let duration = 0;
@@ -340,8 +327,8 @@ export async function benchFn(fn: (...args: any[]) => any, options: any = {}): P
 
         const t0 = now();
         const value = async ? await fn(...$p) : fn(...$p);
-        if (!opts.manual && value !== void 0) consume(value);
-        duration += opts.manual ? value : now() - t0;
+        if (!gpu && value !== void 0) consume(value);
+        duration += gpu ? value : now() - t0;
         if (opts.after) {
           const result = opts.after();
           if (canBeThenable(result)) await result;
@@ -356,8 +343,8 @@ export async function benchFn(fn: (...args: any[]) => any, options: any = {}): P
       opts.warmup_time > 0 &&
       now() < warmup.deadline &&
       compiler?.prepare(fn);
-    // Prepare self-timed submission code before settling its returned timings.
-    if (opts.manual && prepared) {
+    // Compile the submission loop before checking GPU timestamps for stability.
+    if (gpu && prepared) {
       await warmCalls(15);
       if (now() < warmup.deadline && compiler?.compile(fn)) {
         requestedTurboFan = true;
@@ -366,11 +353,11 @@ export async function benchFn(fn: (...args: any[]) => any, options: any = {}): P
     }
     while (
       !isWarmupDone(warmup, opts, now()) &&
-      !(prepared && !opts.manual && (warmup.stable || workload?.tier === 'TurboFan'))
+      !(prepared && !gpu && (warmup.stable || workload?.tier === 'TurboFan'))
     )
       await warmCalls(warmup.iterations);
     single = warmup.single;
-    if (!opts.manual && prepared && now() < deadline) {
+    if (!gpu && prepared && now() < deadline) {
       // A replayed block makes the calls the pilot made to estimate its batch
       if (!hasHooks && opts.batch_samples && now() < warmup.deadline)
         await warmCalls(batchSize(opts, single));
@@ -392,9 +379,8 @@ export async function benchFn(fn: (...args: any[]) => any, options: any = {}): P
     }
   }
 
-  const canBatch = !hasHooks && !opts.manual;
+  const canBatch = !hasHooks && !gpu;
   let batch = canBatch && (opts.batch ?? single <= opts.batch_threshold);
-  if (opts.manual) opts.concurrency = 1;
 
   let batchSamples: number = batch ? (opts.batch_samples ?? batchSize(opts, single)) : 0;
   if (batch && batchSamples < 1)
@@ -407,7 +393,6 @@ export async function benchFn(fn: (...args: any[]) => any, options: any = {}): P
     opts.warmup_samples > 0 &&
     batch &&
     !params.length &&
-    !opts.manual &&
     now() < warmup.deadline
   ) {
     const t0 = now();
@@ -432,7 +417,7 @@ export async function benchFn(fn: (...args: any[]) => any, options: any = {}): P
   };
 
   const calls = (unroll?: number): string => {
-    if (opts.manual) return `t2 += ${async ? 'await ' : ''}${call(0, unroll)};`;
+    if (gpu) return 'const gpuTime = await $fn();';
 
     if (async && opts.concurrency > 1) {
       return `
@@ -488,7 +473,6 @@ export async function benchFn(fn: (...args: any[]) => any, options: any = {}): P
       opts[name] ? `{ const result = $${name}(); if ($canBeThenable(result)) await result; }` : '';
     const prepare = `${hook('before')}\n${prepareParams}`;
     const body = `
-    ${!opts.manual ? '' : 'let t2 = 0;'}
     ${
       !batch
         ? calls()
@@ -510,7 +494,7 @@ export async function benchFn(fn: (...args: any[]) => any, options: any = {}): P
     const after = hook('after');
     // Run each sample's hook before the next sample, or after the final tier check.
     const afterSample = after ? `if (_ > 0) ${after}` : '';
-    const verify = !opts.manual && opts.warmup_samples > 0 && samples.length > 0 && now() < deadline;
+    const verify = !gpu && opts.warmup_samples > 0 && samples.length > 0 && now() < deadline;
     const warmed = batch && verify && !opts.$counters;
     let benchmarkEnd: OptimizationTier | null = null;
     let samplingWarmup = warmup;
@@ -592,15 +576,15 @@ export async function benchFn(fn: (...args: any[]) => any, options: any = {}): P
       const t1 = $now();
       ${!opts.$counters ? '' : 'if (_hc) try { $counters.after(); } catch {};'}
 
-      const diff = ${opts.manual ? 't2' : 't1 - t0'};
-      t += ${'manual' === opts.manual ? 't2' : 't1 - t0'};
+      const diff = ${gpu ? 'gpuTime' : 't1 - t0'};
+      t += t1 - t0;
       $samples[_] = diff ${!batch ? '' : `/ ${batchSamples}`};
     }
     ${opts.warmup_samples > 0 && optimization ? `if (_ > 0) $entry.finish(${optimization.frame ?? ''});` : ''}
     ${afterSample}
     if ($warm) return t / _;
 
-    const gc = ${awaitGcOutsideLoop ? '' : 'await '}$observation.finish(t, _ * ${batch ? batchSamples : 1}, ${now === runtimeNow && !opts.manual});
+    const gc = ${awaitGcOutsideLoop ? '' : 'await '}$observation.finish(t, _ * ${batch ? batchSamples : 1}, ${now === runtimeNow && !gpu});
     ${
       !opts.$counters
         ? ''
@@ -619,7 +603,7 @@ export async function benchFn(fn: (...args: any[]) => any, options: any = {}): P
     return {
       ...$summarize($samples, _, ${opts.warmup_tolerance}),
       ticks: _ ${!batch ? '' : `* ${batchSamples}`},
-      plan: { batch: ${batch}, batch_samples: ${batchSamples}, batch_unroll: ${opts.batch_unroll}, samples: _ },
+      plan: { clock: '${gpu ? 'gpu' : 'cpu'}', batch: ${batch}, batch_samples: ${batchSamples}, batch_unroll: ${opts.batch_unroll}, samples: _ },
       ${!opts.heap ? '' : 'heap: $summary(heap),'}
       gc,
       ${!opts.$counters ? '' : '...(!_hc ? {} : { counters }),'}
@@ -807,25 +791,25 @@ export async function benchFn(fn: (...args: any[]) => any, options: any = {}): P
         harness = readHarness();
         benchmark = readBenchmark(entry.at);
       }
-      const clockFloor = opts.manual
+      const clockFloor = gpu
         ? undefined
         : (opts.batch_floor ?? (now === runtimeNow ? calibrateClock().batch_floor : undefined));
-      const settled = opts.manual ? warmup.settledAt : verify && samplingWarmup.settledAt;
+      const settled = gpu ? warmup.settledAt : verify && samplingWarmup.settledAt;
       const measured = {
-        kind: 'fn' as const,
+        kind: gpu ? ('gpu' as const) : ('fn' as const),
         debug: loop.toString(),
         ...clockWarning(recorded.p50 * (batchSamples || 1), clockFloor),
         ...(settled
           ? {
               warmup: {
                 time: settled - started,
-                phase: opts.manual ? ('workload' as const) : ('sampling' as const),
+                phase: gpu ? ('workload' as const) : ('sampling' as const),
               },
             }
           : opts.warmup_samples > 0 && opts.warmup_time > 0
             ? { unsettled: true }
             : {}),
-        ...(opts.warmup_samples > 0
+        ...(!gpu && opts.warmup_samples > 0
           ? {
               optimization: {
                 mode: 'prepared' as const,

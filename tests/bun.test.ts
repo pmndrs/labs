@@ -73,7 +73,7 @@ describe('Bun benchmarks', () => {
             return result;
           }).args('input', [1, 2]);
           bench('plain', () => Math.sqrt(value));
-          bench('manual', function* () { yield { budget: 'manual', manual: () => 50 }; }).gc(false);
+          bench('unobserved', function* () { yield () => value; }).gc(false);
         });
         bench('filtered @other', () => { throw new Error('tag was not filtered'); });`,
         { runtime: 'node', nodeFlags: ['--not-a-bun-flag'] }
@@ -94,7 +94,7 @@ describe('Bun benchmarks', () => {
       expect(report.benches).toHaveLength(5);
       for (const bench of report.benches) {
         expect(bench.timeNs).not.toBeNull();
-        if (bench.name !== 'manual') {
+        if (bench.name !== 'unobserved') {
           expect(bench.gc).toHaveProperty('perIterationNs');
           expect(bench.gc.durationKind).toBe('collection');
         } else expect(bench.gc).toBeNull();
@@ -107,7 +107,7 @@ describe('Bun benchmarks', () => {
       expect(saved.files[0].benchmarks).toHaveLength(4);
       for (const trial of saved.files[0].benchmarks) {
         expect(trial.groupName).toBe('native');
-        expect(trial.gcMode).toBe(trial.alias !== 'manual');
+        expect(trial.gcMode).toBe(trial.alias !== 'unobserved');
         for (const run of trial.runs) {
           expect(run.error).toBeUndefined();
           expect(run.stats?.blocks?.medians).toHaveLength(2);
@@ -118,7 +118,7 @@ describe('Bun benchmarks', () => {
         }
       }
       expect(saved.files[0].benchmarks[1].runs.map((run) => run.stats?.snapshot)).toEqual([41, 42]);
-      expect(saved.files[0].benchmarks[3].runs[0].stats?.avg).toBe(50);
+      expect(saved.files[0].benchmarks[3].runs[0].stats?.plan?.clock).toBe('cpu');
       expect(
         renderRunView(saved, defineConfig({ benchDir: '.' }), {
           columns: 100,

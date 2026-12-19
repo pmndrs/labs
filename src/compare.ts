@@ -224,7 +224,8 @@ function trialRuns(trial: ComparableTrial): Array<IndexEntry & { name: string }>
     warnings: samplingWarnings(stats, true).map((warning) => warning.message),
     ...(Array.isArray(stats?.blocks?.medians) ? { runMedians: stats.blocks.medians } : {}),
     ...(Array.isArray(stats?.blocks?.freqs) ? { calibrationRates: stats.blocks.freqs } : {}),
-    ...(stats?.kind === 'gpu' ? { gpu: true } : {}),
+    // Older unbatched generators and GPU passes could supply their own durations.
+    clock: stats?.plan?.clock ?? (stats?.kind === 'fn' || stats?.plan?.batch ? 'cpu' : undefined),
     ...(stats?.gc && 'total' in stats.gc
       ? {
           gcValue: observedGcCost(stats.gc),
@@ -261,7 +262,7 @@ interface IndexEntry {
   frames?: FrameProfile;
   p99: number;
   samples: number[];
-  gpu?: boolean;
+  clock?: 'cpu' | 'gpu';
   batch?: boolean;
   warnings: string[];
   runMedians?: number[];
@@ -370,7 +371,7 @@ function calibrationSensitive(
   ).verdict;
   if (normalizedVerdict === 'skipped' || normalizedVerdict === timeVerdict) return undefined;
 
-  return `${base.gpu ? 'GPU' : 'CPU'} calibration changed (${baselineRate.toFixed(2)} → ${candidateRate.toFixed(2)}). Adjusted timings would be ${normalizedVerdict}.`;
+  return `${base.clock === 'gpu' ? 'GPU' : 'CPU'} calibration changed (${baselineRate.toFixed(2)} → ${candidateRate.toFixed(2)}). Adjusted timings would be ${normalizedVerdict}.`;
 }
 
 // ─── Core comparison ─────────────────────────────────────────────────────────
@@ -421,7 +422,9 @@ function compareTimings(
 ): BenchResult {
   const { key } = run;
   const skip = (reason: string): SkippedBench => ({ kind: 'skipped', key, reason });
-  if (!!base.gpu !== !!run.gpu) return skip('Cannot compare CPU and GPU timings');
+  if (!base.frames && (!base.clock || !run.clock))
+    return skip('Cannot verify the timing source ✦ record the benchmark again');
+  if (base.clock !== run.clock) return skip('Cannot compare CPU and GPU timings');
   if (
     !!(base.gcStats && base.gcStats.source !== 'replay') !==
     !!(run.gcStats && run.gcStats.source !== 'replay')

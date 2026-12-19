@@ -150,15 +150,12 @@ describe('measuring work', () => {
     expect(consumed).toHaveLength(consumedResults);
   });
 
-  it('supports async manual-timing benchmarks', async () => {
-    const stats = await measure(
-      function* () {
-        yield { budget: 'manual', manual: async () => 1 };
-      },
-      { ...fast, min_samples: 2, max_samples: 3 }
-    );
-
-    expect(stats.samples).toEqual([1, 1]);
+  it.each(['time', 'manual'])('rejects a user-supplied %s timer', async (key) => {
+    await expect(
+      measure(function* () {
+        yield { [key]: () => 1 };
+      }, fast)
+    ).rejects.toThrow('Yield the function to measure');
   });
 
   it.each([3, 5])('measures every call in a batch of %i iterations', async (batchSamples) => {

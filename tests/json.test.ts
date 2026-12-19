@@ -239,6 +239,28 @@ describe('agent output', () => {
     expect(comparisonExitCode(mixed, true)).toBe(2);
   });
 
+  it.each(['yield', 'gpu'] as const)(
+    'skips older %s results with an unknown timing source',
+    (kind) => {
+      const baseline = result('old', steady);
+      const candidate = result(
+        'new',
+        steady.map((m) => m / 10)
+      );
+      const before = baseline.files[0].benchmarks[0].runs[0].stats!;
+      const after = candidate.files[0].benchmarks[0].runs[0].stats!;
+      before.kind = after.kind = kind;
+      before.plan = { batch: false, batch_samples: 0, batch_unroll: 4, samples: 20 };
+      after.plan = { ...before.plan, clock: kind === 'gpu' ? 'gpu' : 'cpu' };
+      const comparison = compare(baseline, candidate, config);
+      expect(comparison).toMatchObject({
+        outcome: 'incomplete',
+        benches: [{ kind: 'skipped', reason: expect.stringContaining('timing source') }],
+      });
+      expect(comparisonExitCode(comparison, true)).toBe(2);
+    }
+  );
+
   it('rejects a change of clock but compares two GPU runs', () => {
     const baseline = result('a', steady);
     const candidate = result(
@@ -248,6 +270,7 @@ describe('agent output', () => {
     const before = baseline.files[0].benchmarks[0].runs[0].stats!;
     const after = candidate.files[0].benchmarks[0].runs[0].stats!;
     after.kind = 'gpu';
+    after.plan = { clock: 'gpu', batch: false, batch_samples: 0, batch_unroll: 4, samples: 20 };
     after.blocks!.freqs.fill(1);
     for (const [a, b] of [
       [baseline, candidate],
@@ -261,6 +284,7 @@ describe('agent output', () => {
       expect(comparisonExitCode(mixed, true)).toBe(2);
     }
     before.kind = 'gpu';
+    before.plan = after.plan;
     expect(compareJson(compare(baseline, candidate, config)).benches[0]).toMatchObject({
       verdict: 'slower',
       warnings: [expect.stringContaining('GPU calibration changed')],
