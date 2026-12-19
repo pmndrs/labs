@@ -301,7 +301,7 @@ export class B {
 export class FrameTrial<Input> extends B {
   override _frames: FrameOptions<Input> = {};
 
-  /** Target a live callback rate or measure uncapped throughput through the last completion. */
+  /** Target a live callback rate or run synchronous CPU steps back to back. */
   hz(rate: number | 'uncapped'): this {
     this._frames.hz = rate;
     return this;
@@ -328,6 +328,7 @@ export class FrameTrial<Input> extends B {
     return this;
   }
 
+  /** Uncapped runs support CPU work and step intervals. GPU time and stutter require live pacing. */
   metric(name: NonNullable<FrameOptions['metric']>): this {
     this._frames.metric = name;
     return this;

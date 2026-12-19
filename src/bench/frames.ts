@@ -1,7 +1,8 @@
+import { frameMetricIssue } from '../frame-summary.ts';
 import { median, sampleStats } from '../stats.ts';
 import { GcObservation, GcScope } from './lib/gc.ts';
-import { recordPass, webglCompletion, webglTimer, type GpuPass, type gpuScope } from './lib/gpu.ts';
-import { calibrateFrameRate, runFrameLoop, runGpuFrames } from './lib/frame-loop.ts';
+import { recordPass, webglTimer, type GpuPass, type gpuScope } from './lib/gpu.ts';
+import { calibrateFrameRate, runFrameLoop } from './lib/frame-loop.ts';
 import { clockWarning } from './lib/clock.ts';
 import { now as runtimeNow } from './lib/runtime.ts';
 import { samplingShift } from './lib/warmup.ts';
@@ -51,7 +52,6 @@ export interface FrameTrace {
 
 export interface FrameProfile {
   loop: 'raf' | 'paced' | 'uncapped';
-  maxInFlight?: number;
   native?: boolean;
   frames: number;
   warmup: number;
@@ -80,7 +80,13 @@ export async function planFrames<Input>(
   options: FrameOptions<Input>,
   { frameHz, args }: Pick<BlockPlan, 'frameHz'> & Pick<MeasureOptions, 'args'>
 ) {
-  const { frames = 180, warmup = 60, seed = 1, hz: target, metric } = options;
+  const {
+    frames = 180,
+    warmup = 60,
+    seed = 1,
+    hz: target,
+    metric = target === 'uncapped' ? 'work' : 'stutter',
+  } = options;
   if (!Number.isSafeInteger(frames) || frames < 1 || !Number.isSafeInteger(warmup) || warmup < 0)
     throw new RangeError('Expected a positive frame count and non-negative warmup count');
   if (target !== 'uncapped' && options.stepHz !== undefined)
@@ -90,11 +96,13 @@ export async function planFrames<Input>(
     throw new RangeError('Expected a positive finite frame rate');
   if (!Number.isInteger(seed) || seed < 0 || seed > 0xffffffff)
     throw new RangeError('Expected a 32-bit unsigned seed');
-  if (metric !== undefined && !['interval', 'work', 'gpu', 'stutter'].includes(metric))
+  if (!['interval', 'work', 'gpu', 'stutter'].includes(metric))
     throw new TypeError('Invalid frame metric');
   const bound = args && argumentDigest(args);
   const browser = typeof window !== 'undefined';
   const loop = target === 'uncapped' ? 'uncapped' : browser ? 'raf' : 'paced';
+  const issue = frameMetricIssue(loop, metric);
+  if (issue) throw new TypeError(issue);
   const native = loop === 'raf' && target === undefined;
   const idleHz = target === 'uncapped' ? undefined : await calibrateFrameRate(browser, target);
   const hz = rate ?? (native ? (frameHz ?? Math.max(1, Math.round(idleHz!))) : 60);
@@ -106,12 +114,18 @@ export async function planFrames<Input>(
     delta,
     input: options.input ? structuredClone(options.input(frame, random)) : (undefined as Input),
   }));
-  const profile: Omit<FrameProfile, 'metric' | 'traces'> = { loop, frames, warmup, hz, seed };
+  const profile: FrameProfile = { loop, frames, warmup, hz, seed, metric, traces: [] };
   if (native) profile.native = true;
   if (bound) profile.args = bound;
   if (options.input) profile.inputs = inputDigest(steps.map((s) => s.input));
   if (browser) profile.viewport = [innerWidth, innerHeight, devicePixelRatio];
-  return { profile, metric, steps, idleHz, state: { seed, random: randomSource(seed) } };
+  return { profile, steps, idleHz, state: { seed, random: randomSource(seed) } };
+}
+
+export function rejectUncappedGpu(): never {
+  throw new TypeError(
+    "Uncapped runs require a synchronous CPU step. Remove .hz('uncapped') to run a GPU scene."
+  );
 }
 
 async function prepareScene<Input>(
@@ -123,11 +137,11 @@ async function prepareScene<Input>(
   checkSize?(frame: number): void;
   begin?(): void;
   end?(): void;
-  completion?: () => Promise<void>;
   read?(): Promise<number[] | undefined>;
   dispose?(): void;
 }> {
   if (typeof scene === 'function') return { step: scene };
+  if (profile.loop === 'uncapped') rejectUncappedGpu();
   function recordSize(frame: number, width: number, height: number) {
     const sizes = (profile.renderSizes ??= []);
     const last = sizes.at(-1);
@@ -140,7 +154,6 @@ async function prepareScene<Input>(
     const timer = webglTimer(gl);
     return {
       step: scene.step.bind(scene),
-      completion: () => webglCompletion(gl),
       checkSize: (frame) => recordSize(frame, gl.drawingBufferWidth, gl.drawingBufferHeight),
       ...timer,
       async read() {
@@ -171,24 +184,17 @@ async function prepareScene<Input>(
 }
 
 export async function captureFrames<Input>(
-  { profile: plan, metric, steps, idleHz }: Awaited<ReturnType<typeof planFrames<Input>>>,
+  { profile, steps, idleHz }: Awaited<ReturnType<typeof planFrames<Input>>>,
   scene: Scene<Input>,
   options: MeasureOptions,
   gpu: ReturnType<typeof gpuScope>
 ): Promise<Stats> {
-  const { frames, warmup } = plan;
-  const profile: FrameProfile = {
-    ...plan,
-    metric:
-      metric ??
-      (plan.loop !== 'uncapped' ? 'stutter' : typeof scene === 'function' ? 'work' : 'interval'),
-    traces: [],
-  };
+  const { frames, warmup } = profile;
   const now = options.now ?? runtimeNow;
   const observer = options.sample_gc ? await GcObservation.create() : undefined;
   const observation = new GcScope(observer);
   const prepared = await prepareScene(scene, profile, gpu);
-  const boundaries = new Float64Array(frames + 1);
+  const starts = new Float64Array(frames + 1);
   const work = new Float64Array(frames);
   const trace: FrameTrace = { intervalMs: [], workMs: [] };
   if (idleHz !== undefined) trace.idleHz = idleHz;
@@ -196,8 +202,12 @@ export async function captureFrames<Input>(
   try {
     // Verify native trace coverage before the first warm-up step.
     if (observer && typeof options.gc === 'function' && !options.gc.fallback) options.gc();
-    const step = () => {
+    await runFrameLoop(profile, idleHz, () => {
       const index = i - warmup;
+      if (index === 0) observation.start();
+      const start = now();
+      if (index >= 0) starts[index] = start;
+      if (index === frames) return false;
       if (index >= 0) prepared.begin?.();
       const before = now();
       let result;
@@ -221,36 +231,12 @@ export async function captureFrames<Input>(
         }
       }
       i++;
-    };
-    const { completion } = prepared;
-    if (profile.loop === 'uncapped' && completion) {
-      profile.maxInFlight = 2;
-      const submit = () => {
-        step();
-        return completion();
-      };
-      if (warmup) await runGpuFrames(warmup, profile.maxInFlight, submit);
-      else await completion();
-      observation.start();
-      boundaries[0] = now();
-      let finished = 0;
-      await runGpuFrames(frames, profile.maxInFlight, submit, () => {
-        boundaries[++finished] = now();
-      });
-    } else {
-      await runFrameLoop(profile, idleHz, () => {
-        const index = i - warmup;
-        if (index === 0) observation.start();
-        if (index >= 0) boundaries[index] = now();
-        if (index === frames) return false;
-        step();
-        return true;
-      });
-    }
-    const elapsed = boundaries[frames] - boundaries[0];
+      return true;
+    });
+    const elapsed = starts[frames] - starts[0];
     const gc = await observation.finish(elapsed, frames, now === runtimeNow);
     trace.elapsedMs = elapsed / 1e6;
-    trace.intervalMs = Array.from(work, (_, j) => (boundaries[j + 1] - boundaries[j]) / 1e6);
+    trace.intervalMs = Array.from(work, (_, j) => (starts[j + 1] - starts[j]) / 1e6);
     trace.workMs = Array.from(work, (ns) => ns / 1e6);
     const gpuNs = await prepared.read?.();
     if (gpuNs?.every((v) => Number.isFinite(v) && v >= 0)) trace.gpuMs = gpuNs.map((ns) => ns / 1e6);

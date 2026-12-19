@@ -42,8 +42,21 @@ function resolvedIntervals({ frames, traces }: FrameProfile) {
   );
 }
 
+/** Apply the same timing contract to new runs and saved comparisons. */
+export function frameMetricIssue(loop: FrameProfile['loop'], metric: FrameProfile['metric']) {
+  if (loop === 'uncapped' && (metric === 'stutter' || metric === 'gpu'))
+    return `.metric('${metric}') requires live frames. Use 'work' or 'interval' for uncapped CPU steps.`;
+}
+
 export function frameObservations(profile: FrameProfile) {
-  const { frames, traces, metric } = profile;
+  const { frames, traces, metric, loop } = profile;
+  const issue = frameMetricIssue(loop, metric);
+  if (issue) return issue;
+  if (
+    loop === 'uncapped' &&
+    (profile.renderer !== undefined || profile.renderSizes || traces.some((t) => t.gpuMs))
+  )
+    return 'Uncapped GPU recordings are unsupported. Rerun with live pacing.';
   const values: number[] = [];
   if (!resolvedIntervals(profile))
     return 'Missing or unresolved frame intervals in one or more replays';
@@ -70,12 +83,13 @@ export function summarizeFrames(profile: FrameProfile) {
   const resolved = resolvedIntervals(profile);
   const rate = resolved ? 1000 / intervalMs.avg : null;
   const worst = gaps.indexOf(intervalMs.max);
-  const long = gaps.filter((g) => g >= 1.5 * budget).length;
+  const live = loop !== 'uncapped' && resolved;
+  const long = live ? gaps.filter((g) => g >= 1.5 * budget).length : null;
   return {
     ...(loop === 'uncapped' ? { stepsPerSecond: rate } : { fps: rate }),
-    longGaps: resolved ? long : null,
-    longGapShare: resolved ? long / gaps.length : null,
-    excessMsPerRun: resolved ? mean(traces.map((t) => excess(t, budget))) : null,
+    longGaps: long,
+    longGapShare: long === null ? null : long / gaps.length,
+    excessMsPerRun: live ? mean(traces.map((t) => excess(t, budget))) : null,
     worst: resolved ? { block: Math.floor(worst / frames) + 1, frame: (worst % frames) + 1 } : null,
     intervalMs,
     workMs: distribution(work),

@@ -8,6 +8,7 @@ import { compareJson, runJson } from '../src/cli/json.ts';
 import { comparisonSummary, renderCompareView } from '../src/cli/compare-view.ts';
 import { openCompareScreen } from '../src/cli/compare-screen.ts';
 import { renderRunView } from '../src/cli/run-view.ts';
+import { frameMetrics } from '../src/frame-compare.ts';
 import { frameStats } from '../src/bench/frames.ts';
 import { type SavedResult, trimStats } from '../src/store.ts';
 
@@ -220,7 +221,36 @@ describe('frame replay', () => {
     await expect(trial.run(true)).rejects.toThrow("stepHz requires .hz('uncapped')");
   });
 
-  it('runs uncapped steps together and counts gaps against the target budget', async () => {
+  it('rejects uncapped GPU scenes before warmup and still tears down the scene', async () => {
+    const step = vi.fn();
+    const dispose = vi.fn();
+    for (const scene of [{ gl: {} as WebGL2RenderingContext, step }, { compute: step }]) {
+      const trial = bench
+        .frames('render', function* () {
+          try {
+            yield scene;
+          } finally {
+            dispose();
+          }
+        })
+        .hz('uncapped');
+      await expect(trial.run(true)).rejects.toThrow('synchronous CPU step');
+    }
+    expect(step).not.toHaveBeenCalled();
+    expect(dispose).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['gpu', 'stutter'] as const)('requires live pacing for %s', async (metric) => {
+    const trial = bench
+      .frames('flight', function* () {
+        yield () => {};
+      })
+      .metric(metric)
+      .hz('uncapped');
+    await expect(trial.run(true)).rejects.toThrow('requires live frames');
+  });
+
+  it('runs uncapped steps together and reports CPU budget overruns', async () => {
     let ns = 0;
     const events: number[] = [];
     const trial = bench
@@ -234,7 +264,7 @@ describe('frame replay', () => {
       .frames(3)
       .warmup(0)
       .hz('uncapped')
-      .metric('stutter')
+      .metric('interval')
       .stepHz(100)
       .gc(false);
     const { stats } = (await trial.run(true, { now: () => ns })).runs[0];
@@ -245,76 +275,11 @@ describe('frame replay', () => {
     expect(row.frames?.traces[0].elapsedMs).toBe(24);
     expect(row.frames?.summary).toMatchObject({
       stepsPerSecond: 125,
-      longGaps: 1,
-      excessMsPerRun: 10,
+      workOverBudget: 1 / 3,
+      longGaps: null,
+      excessMsPerRun: null,
     });
     expect(row.problem).not.toBe('cadence');
-  });
-
-  it('counts completed GPU frames even without timer queries and drains warmup separately', async () => {
-    let ms = 0,
-      gpuEnd = 0,
-      pending = 0,
-      peak = 0;
-    const gl = {
-      drawingBufferWidth: 100,
-      drawingBufferHeight: 100,
-      getExtension: () => null,
-      getParameter: () => 'test',
-      ALREADY_SIGNALED: 1,
-      isContextLost: () => false,
-      flush() {},
-      fenceSync() {
-        peak = Math.max(peak, ++pending);
-        gpuEnd = Math.max(ms, gpuEnd) + 8;
-        return { end: gpuEnd };
-      },
-      clientWaitSync({ end }: { end: number }) {
-        ms = Math.max(ms, end);
-        return 1;
-      },
-      deleteSync() {
-        pending--;
-      },
-    } as unknown as WebGL2RenderingContext;
-    const trial = bench
-      .frames('render', function* () {
-        yield {
-          gl,
-          step({ frame }) {
-            ms += 4;
-            return { drawCalls: frame };
-          },
-        };
-        expect(pending).toBe(0);
-      })
-      .hz('uncapped')
-      .warmup(2)
-      .frames(3)
-      .gc(false);
-    const { stats } = (await trial.run(true, { now: () => ms * 1e6 })).runs[0];
-    expect(peak).toBe(2);
-    expect(stats!.frames).toMatchObject({
-      metric: 'interval',
-      maxInFlight: 2,
-      traces: [
-        {
-          elapsedMs: 28,
-          intervalMs: [12, 8, 8],
-          workMs: [4, 4, 4],
-          drawCalls: [2, 3, 4],
-        },
-      ],
-    });
-    expect(stats!.frames!.traces[0].gpuMs).toBeUndefined();
-    const current = recording('current');
-    current.files[0].benchmarks[0].runs[0].stats = trimStats(stats!);
-    const legacy = structuredClone(current);
-    delete profile(legacy).maxInFlight;
-    expect(compare(legacy, current, config).benches[0]).toMatchObject({
-      kind: 'skipped',
-      reason: expect.stringContaining('maxInFlight'),
-    });
   });
 
   it('uses the calibrated clock and flags shifts without batching the replay', async () => {
@@ -485,13 +450,14 @@ describe('frame replay', () => {
   it('labels uncapped throughput in steps per second without a frame target', () => {
     const data = recording('simulation');
     profile(data).loop = 'uncapped';
+    profile(data).metric = 'work';
     const screen = renderRunView(data, config, { columns: 80, rows: 24, colors: false, selected: 0 });
     const text = screen.lines.join('\n');
     expect(text).toMatch(/frame flight +60\.0 steps\/s/);
     expect(text).toMatch(/CPU +avg +3\.00 ms/);
-    expect(text).toContain('long  0 (0%)');
-    expect(text).toContain('stutter  0.00 ms/run');
-    expect(text).not.toMatch(/GPU|fps|target|┼/);
+    expect(text).toMatch(/budget +16.67 ms/);
+    expect(text).toContain('CPU over 0%');
+    expect(text).not.toMatch(/GPU|fps|target|┼|stutter|long frames/);
   });
 
   it('keeps the final hitch visible even when p99 misses it', () => {
@@ -641,7 +607,13 @@ describe('frame replay', () => {
         trace.intervalMs.fill(0.004);
       }
     }
-    const screen = renderCompareView(compare(before, after, config), config, {
+    const comparison = compare(before, after, config);
+    const primary = comparison.benches[0];
+    if (primary.kind !== 'frames') throw new Error('expected a frame comparison');
+    const metrics = frameMetrics(primary, config);
+    expect(metrics.map((m) => m.baseline.metric)).toEqual(['interval', 'work']);
+    expect(comparisonSummary({ ...comparison, benches: [metrics[0]] })).toContain('avg step time');
+    const screen = renderCompareView(comparison, config, {
       columns: 98,
       rows: 24,
       colors: false,
@@ -649,7 +621,7 @@ describe('frame replay', () => {
     }).lines.join('\n');
     expect(screen).toMatch(/CPU +2\.00 µs +3\.00 µs +\+50\.0%/);
     expect(screen).toContain('8 + 8 independent runs');
-    expect(screen).toMatch(/^ +p99 +steps\/s +long frames/m);
+    expect(screen).toMatch(/^ +p99 +steps\/s +CPU over budget/m);
     expect(screen.match(/250000\.0/g)).toHaveLength(2);
     expect(screen).not.toMatch(/GPU|fps|┼/);
   });
@@ -789,6 +761,18 @@ describe('frame replay', () => {
     });
     expect(comparisonExitCode(result, false)).toBe(0);
     expect(comparisonExitCode(result, true)).toBe(2);
+  });
+
+  it('skips saved uncapped GPU runs even when both recordings match', () => {
+    const a = recording('before');
+    const b = recording('after');
+    for (const data of [a, b]) {
+      Object.assign(profile(data), { loop: 'uncapped', metric: 'interval', renderer: 'WebGPU' });
+    }
+    expect(compare(a, b, config).benches[0]).toMatchObject({
+      kind: 'skipped',
+      reason: expect.stringContaining('Uncapped GPU'),
+    });
   });
 
   it('skips different render sizes even with the same browser viewport', () => {

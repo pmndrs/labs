@@ -4,13 +4,18 @@ import type { FrameComparison } from '../../frame-compare.ts';
 import { formatDelta, formatP } from '../../utils/format.ts';
 import { formatNs } from '../../utils/units.ts';
 
-export function frameMetricLabel(metric: FrameProfile['metric']) {
+function intervalUnit(profile: FrameProfile) {
+  return profile.loop === 'uncapped' ? 'step' : 'frame';
+}
+
+export function frameMetricLabel(profile: FrameProfile, compact = false) {
+  const unit = intervalUnit(profile);
   return {
-    stutter: 'stutter per run',
-    interval: 'avg frame time',
-    gpu: 'GPU mean of medians',
-    work: 'CPU mean of medians',
-  }[metric];
+    stutter: compact ? 'stutter' : 'stutter per run',
+    interval: compact ? unit : `avg ${unit} time`,
+    gpu: compact ? 'GPU' : 'GPU mean of medians',
+    work: compact ? 'CPU' : 'CPU mean of medians',
+  }[profile.metric];
 }
 
 export function frameTest(bench: FrameComparison, format = formatP) {
@@ -63,7 +68,11 @@ function graphs(profiles: FrameProfile[], width: number) {
   const metrics: ('intervalMs' | 'workMs' | 'gpuMs')[] = ['intervalMs', 'workMs'];
   if (profiles.every((p) => p.traces.every((t) => t.gpuMs))) metrics.push('gpuMs');
   for (const metric of metrics) {
-    const label = { intervalMs: 'frame', workMs: 'CPU', gpuMs: 'GPU' }[metric];
+    const label = {
+      intervalMs: intervalUnit(profiles[0]),
+      workMs: 'CPU',
+      gpuMs: 'GPU',
+    }[metric];
     const rows = frameSparklines(profiles, metric, width - 21);
     for (const [i, { bars, max }] of rows.entries()) {
       const side = profiles.length === 1 ? '' : i ? 'B ' : 'A ';
@@ -84,11 +93,14 @@ export function frameTime(ms: number) {
   return ms === 0 ? '0.00 ms' : formatNs(ms * 1e6);
 }
 
+export function share(fraction: number) {
+  const percent = fraction * 100;
+  return percent > 0 && percent < 0.01 ? '<0.01%' : Number(percent.toFixed(2)) + '%';
+}
+
 export function longFrames({ longGaps, longGapShare }: Summary) {
   if (longGaps === null || longGapShare === null) return;
-  const percent = longGapShare * 100;
-  const share = percent > 0 && percent < 0.01 ? '<0.01%' : Number(percent.toFixed(2)) + '%';
-  return `${longGaps} (${share})`;
+  return `${longGaps} (${share(longGapShare)})`;
 }
 
 function summary(s: Summary) {
@@ -102,7 +114,9 @@ function summary(s: Summary) {
 function intervals(s: Summary) {
   const i = s.intervalMs;
   const { longGaps } = s;
-  if (longGaps === null) return 'Frame intervals unavailable';
+  const uncapped = 'stepsPerSecond' in s;
+  if ((uncapped ? s.stepsPerSecond : s.fps) === null)
+    return uncapped ? 'Step intervals unavailable' : 'Frame intervals unavailable';
   return (
     'p50 ' +
     i.p50.toFixed(2) +
@@ -112,8 +126,9 @@ function intervals(s: Summary) {
     i.p99.toFixed(2) +
     ' ms' +
     ' ✦ ' +
-    longGaps +
-    (longGaps === 1 ? ' long frame' : ' long frames')
+    (uncapped
+      ? share(s.workOverBudget) + ' CPU steps over budget'
+      : longGaps + (longGaps === 1 ? ' long frame' : ' long frames'))
   );
 }
 
@@ -131,7 +146,8 @@ function table(a: Summary, b: Summary, width: number) {
   if (a.gpuMs || b.gpuMs) metrics.push(['avg GPU', (s) => s.gpuMs?.avg.toFixed(2) ?? '—']);
   if (a.drawCalls || b.drawCalls)
     metrics.push(['draws', (s) => (s.drawCalls ? String(Number(s.drawCalls.avg.toFixed(1))) : '—')]);
-  metrics.push(['long frames', (s) => String(s.longGaps ?? '—')]);
+  if ('stepsPerSecond' in a) metrics.push(['CPU over budget', (s) => share(s.workOverBudget)]);
+  else metrics.push(['long frames', (s) => String(s.longGaps ?? '—')]);
   const columns = metrics.map(([name, value]) => [name, value(a), value(b)]);
   const lines = ['ms', 'A ', 'B '];
   for (const column of columns) {
@@ -146,13 +162,11 @@ function table(a: Summary, b: Summary, width: number) {
 export function frameReport(p: FrameProfile, width: number) {
   const s = summarizeFrames(p);
   const { worst } = s;
+  const unit = intervalUnit(p);
   return [
     summary(s),
     intervals(s),
-    'Peak by frame ✦ ' +
-      p.frames +
-      ' frames × ' +
-      p.traces.length +
+    `Peak by ${unit} ✦ ${p.frames} ${unit}s × ${p.traces.length}` +
       (p.traces.length === 1 ? ' run' : ' runs') +
       (worst ? ' ✦ worst #' + worst.frame + ' in run ' + worst.block : ''),
     ...graphs([p], width),
@@ -164,7 +178,7 @@ export function frameComparisonReport(bench: FrameComparison, width: number) {
   const before = summarizeFrames(a);
   const after = summarizeFrames(b);
   return [
-    frameMetricLabel(a.metric) +
+    frameMetricLabel(a) +
       ' ' +
       frameTime(bench.baselineMs) +
       ' → ' +
@@ -181,7 +195,7 @@ export function frameComparisonReport(bench: FrameComparison, width: number) {
       frameTest(bench),
     ...table(before, after, width),
     '─'.repeat(width),
-    'A baseline ✦ B candidate ✦ peaks over ' + a.frames + ' frames',
+    `A baseline ✦ B candidate ✦ peaks over ${a.frames} ${intervalUnit(a)}s`,
     ...graphs([a, b], width),
   ];
 }

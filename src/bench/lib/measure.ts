@@ -1,4 +1,4 @@
-import { planFrames, captureFrames } from '../frames.ts';
+import { planFrames, captureFrames, rejectUncappedGpu } from '../frames.ts';
 import { sampleStats, summarizeSorted } from '../../stats.ts';
 import type {
   GeneratorBench,
@@ -128,9 +128,10 @@ async function benchGenerator(gen: (...args: any[]) => any, opts: any = {}): Pro
     },
     fresh: freshShader,
   };
-  // Any bench may use the GPU from the CPU clock, so the device is a promise
-  // here, created only when asked for. A GPU bench has it ready.
+  // GPU benches have a device ready. Other supported modes request it lazily.
   if (device) ctx.device = device;
+  else if (replay?.profile.loop === 'uncapped')
+    Object.defineProperty(ctx, 'gpu', { get: rejectUncappedGpu });
   else Object.defineProperty(ctx, 'gpu', { get: gpu.get, enumerable: true });
 
   if (replay) Object.assign(ctx, replay.state);

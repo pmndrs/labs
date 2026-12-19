@@ -1,5 +1,5 @@
 import { isLikelyOptimizedOut, samplingTiers, samplingWarning } from '../bench/diagnostics.ts';
-import { frameRate, frameTime, longFrames } from '../bench/format/frames.ts';
+import { frameRate, frameTime, longFrames, share } from '../bench/format/frames.ts';
 import * as histogramFmt from '../bench/format/histogram.ts';
 import { formatGcColumns } from '../bench/format/gc.ts';
 import { optimizationRows } from '../bench/format/optimization.ts';
@@ -260,9 +260,9 @@ function frameDetails(
   summary: ReturnType<typeof summarizeFrames>,
   colors: boolean
 ) {
-  const long = longFrames(summary);
-  if (!long || summary.excessMsPerRun === null) {
-    canvas.put(y, 0, 'Frame intervals unavailable', GRAY);
+  const uncapped = 'stepsPerSecond' in summary;
+  if ((uncapped ? summary.stepsPerSecond : summary.fps) === null) {
+    canvas.put(y, 0, uncapped ? 'Step intervals unavailable' : 'Frame intervals unavailable', GRAY);
     return;
   }
   const { intervalMs, workMs, gpuMs } = summary;
@@ -271,21 +271,24 @@ function frameDetails(
   timing(canvas, 18, y, 'p95', intervalMs.p95 * 1e6);
   timing(canvas, 18, y + 1, 'p99', intervalMs.p99 * 1e6);
 
-  const stutter =
-    'stutter  ' + frameTime(summary.excessMsPerRun) + (profile.traces.length > 1 ? '/run' : '');
+  const label = uncapped ? 'budget' : 'long';
+  const value = uncapped ? frameTime(1000 / profile.hz) : longFrames(summary)!;
+  const detail = uncapped
+    ? 'CPU over ' + share(summary.workOverBudget)
+    : 'stutter  ' + frameTime(summary.excessMsPerRun!) + (profile.traces.length > 1 ? '/run' : '');
   const inline = canvas.width >= 72;
   const x = inline ? canvas.width - 35 : 0;
   let bottom = y + 2;
-  const column = 'long     ' + long;
-  if (36 + Math.max(textWidth(column), textWidth(stutter)) <= (inline ? x - 3 : canvas.width)) {
+  const column = label.padEnd(9) + value;
+  if (36 + Math.max(textWidth(column), textWidth(detail)) <= (inline ? x - 3 : canvas.width)) {
     canvas.put(y, 36, column, GRAY);
-    canvas.put(y + 1, 36, stutter, GRAY);
+    canvas.put(y + 1, 36, detail, GRAY);
   } else {
-    const label = 'long  ' + long;
-    const offset = Math.max(18, textWidth(label) + 2);
-    const fits = offset + textWidth(stutter) <= canvas.width;
-    canvas.put(bottom, 0, fits ? label : column, GRAY);
-    canvas.put(fits ? bottom : bottom + 1, fits ? offset : 0, stutter, GRAY);
+    const compact = label + '  ' + value;
+    const offset = Math.max(18, textWidth(compact) + 2);
+    const fits = offset + textWidth(detail) <= canvas.width;
+    canvas.put(bottom, 0, fits ? compact : column, GRAY);
+    canvas.put(fits ? bottom : bottom + 1, fits ? offset : 0, detail, GRAY);
     bottom += fits ? 1 : 2;
   }
 
