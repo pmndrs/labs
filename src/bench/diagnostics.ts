@@ -1,5 +1,8 @@
 import type { GcMode, OptimizationStats, OptimizationTier, Stats } from './types.ts';
-import { timingProblem } from '../stats.ts';
+import { timingProblem, median } from '../stats.ts';
+import { frameCalibration } from '../calibration.ts';
+import { frameObservations } from '../frame-summary.ts';
+import type { FrameProfile } from './frames.ts';
 import { formatNs } from '../utils/units.ts';
 
 /** Compare timings with the empty benchmark measured in the same mode. */
@@ -8,7 +11,7 @@ export function isLikelyOptimizedOut(
   gcMode: GcMode,
   noop?: Partial<Record<'fn' | 'fn_gc', Pick<Stats, 'avg'>>>
 ): boolean {
-  if (stats.kind === 'gpu' || stats.clockFloor !== undefined) return false;
+  if (stats.kind === 'gpu' || stats.kind === 'frames' || stats.clockFloor !== undefined) return false;
   const mode = gcMode === true || gcMode === 'inner' ? 'fn_gc' : 'fn';
   return stats.avg < 1.42 * (noop?.[mode]?.avg ?? 0);
 }
@@ -129,18 +132,53 @@ export function gpuClockShifts(stats: { blocks?: { freqs: number[] } }): number 
   return rates.filter((rate) => rate < top * 0.9).length;
 }
 
-export function samplingWarnings(stats?: Timing & Pick<Stats, 'kind' | 'varyingOutput'>) {
+export function frameCalibrationWarning(calibration: ReturnType<typeof frameCalibration>) {
+  const { stable, pairedDrift, cpuSpeedVaried } = calibration;
+  if (stable) return;
+  const difference = pairedDrift ?? cpuSpeedVaried;
+  const scope = pairedDrift === undefined ? 'across replays' : 'between paired replays';
+  return `CPU calibration varied ${(difference * 100).toFixed(1)}% ${scope}`;
+}
+
+function cadenceWarning({ loop, traces, hz }: FrameProfile) {
+  if (loop === 'uncapped') return;
+  if (traces.some((t) => Math.abs((median(t.intervalMs) * hz) / 1000 - 1) > 0.1))
+    return 'replay cadence differs from the ' + hz + ' Hz target';
+}
+
+export function samplingWarnings(
+  stats?: Timing & Pick<Stats, 'kind' | 'varyingOutput' | 'frames'>,
+  comparison = false
+) {
   if (!stats) return [];
   const warnings = [];
   if (stats.varyingOutput) {
     warnings.push({ problem: 'nondeterministic', message: 'results change between runs' } as const);
   }
+  const frame = stats.frames;
+  const observations = frame && !comparison && frameObservations(frame);
+  const invalid = typeof observations === 'string';
+  if (frame) {
+    if (
+      (frame.renderer !== undefined || frame.metric === 'gpu') &&
+      frame.traces.some((t) => !t.gpuMs)
+    ) {
+      warnings.push({
+        problem: 'gpu-timing',
+        message: 'GPU timings unavailable for one or more replays',
+      } as const);
+    } else if (invalid) warnings.push({ problem: 'invalid-timing', message: observations } as const);
+    const drift = !comparison && frameCalibrationWarning(frameCalibration(frame));
+    if (drift) warnings.push({ problem: 'cpu-clock', message: drift } as const);
+    const cadence = !invalid && cadenceWarning(frame);
+    if (cadence) warnings.push({ problem: 'cadence', message: cadence } as const);
+  }
   const problem = timingProblem(stats.blocks?.medians ?? []);
   if (problem) warnings.push({ problem: 'invalid-timing', message: problem } as const);
-  if (stats.clockFloor !== undefined) {
+  if (!invalid && stats.clockFloor !== undefined) {
     warnings.push({
       problem: 'clock-resolution',
-      message: `sample median below the calibrated clock minimum (${formatNs(stats.clockFloor)})`,
+      message: `${frame ? 'work' : 'sample'} median below the calibrated clock minimum (${formatNs(stats.clockFloor)})`,
     } as const);
   }
   const tier = optimizationWarning(stats.optimization);
@@ -155,7 +193,12 @@ export function samplingWarnings(stats?: Timing & Pick<Stats, 'kind' | 'varyingO
     } as const);
   }
   if (stats.timingShift) {
-    warnings.push({ problem: 'timing-shift', message: 'timings shifted during sampling' } as const);
+    const metric =
+      frame && { gpu: 'GPU ', work: 'work ', interval: 'frame ', stutter: 'frame ' }[frame.metric];
+    warnings.push({
+      problem: 'timing-shift',
+      message: (metric ?? '') + 'timings shifted during sampling',
+    } as const);
   }
   if (stats.kind === 'gpu' && stats.blocks?.freqs.length) {
     const shifted = gpuClockShifts(stats);
@@ -170,7 +213,7 @@ export function samplingWarnings(stats?: Timing & Pick<Stats, 'kind' | 'varyingO
   return warnings;
 }
 
-export function samplingWarning(stats?: Timing & Pick<Stats, 'kind' | 'varyingOutput'>) {
+export function samplingWarning(stats?: Parameters<typeof samplingWarnings>[0]) {
   const warnings = samplingWarnings(stats);
   if (warnings.length)
     return {

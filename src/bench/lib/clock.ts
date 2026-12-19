@@ -29,3 +29,8 @@ export function calibrateClock(
     warmup_window: Math.max(tuning.warmup_window, window),
   };
 }
+
+/** Test the whole timed window, including every call in a batch. */
+export function clockWarning(duration: number, floor?: number) {
+  return floor !== undefined && duration < floor ? { clockFloor: floor } : {};
+}

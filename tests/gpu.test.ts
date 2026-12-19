@@ -102,6 +102,92 @@ describe('GPU benches', () => {
   }
 
   it.each(runtimes)(
+    'refreshes canvas attachments and reports invalid WebGPU submissions in %s',
+    { timeout: 120_000 },
+    (runtime, _, extra) => {
+      const output = setup(
+        runtime,
+        { ...extra, blocks: 2 },
+        `import { bench } from '@pmndrs/labs';
+        bench.frames('canvas', async function* ({gpu}) {
+          const device = await gpu;
+          const canvas = document.createElement('canvas');
+          canvas.width = 1024;
+          canvas.height = 512;
+          document.body.append(canvas);
+          const context = canvas.getContext('webgpu');
+          context.configure({ device, format: navigator.gpu.getPreferredCanvasFormat() });
+          const drawn = [];
+          yield {
+            render({frame}) {
+              if (frame === 4) canvas.width = 256;
+              drawn.push(frame);
+              const view = context.getCurrentTexture().createView();
+              return { colorAttachments: [{ view, loadOp: 'clear', storeOp: 'store' }] };
+            },
+            draw() {}
+          };
+          return drawn;
+        }).frames(5).warmup(2).metric('gpu');
+        bench.frames('invalid', async function* ({gpu}) {
+          await gpu;
+          yield { compute(pass) { pass.dispatchWorkgroups(1) } };
+        }).frames(2).warmup(0).metric('gpu');`
+      );
+      expect(output.status, output.stderr || output.error?.message).toBe(1);
+      const { benches } = JSON.parse(output.stdout);
+      expect(benches[0].clock, benches[0].message).toBe('frames');
+      expect(benches[0].frames.renderSizes).toEqual([
+        [0, 1024, 512],
+        [4, 256, 512],
+      ]);
+      expect(benches[0].frames.traces[0].gpuMs).toHaveLength(5);
+      const saved = loadResult(join(project, '.labs'), 'gpu');
+      expect(saved.files[0].benchmarks[0].runs[0].stats?.snapshot).toEqual([0, 1, 2, 3, 4, 5, 6]);
+      expect(benches[1]).toMatchObject({
+        status: 'failed',
+        message: expect.stringContaining('WebGPU validation failed'),
+      });
+    }
+  );
+
+  it.each(runtimes)(
+    'records one WebGPU pass per frame in %s',
+    { timeout: 60000 },
+    (runtime, _, extra) => {
+      const output = setup(
+        runtime,
+        { ...extra, blocks: 2 },
+        source.slice(0, source.indexOf('bench.gpu')) +
+          `
+        bench.frames<number>('flight', async function* ({gpu}) {
+          const { pipeline, bind } = build(await gpu);
+          let steps = 0;
+          yield { compute(pass, {input}) {
+            steps++;
+            pass.setPipeline(pipeline);
+            pass.setBindGroup(0, bind);
+            pass.dispatchWorkgroups(4096);
+            return { memoryBytes: input };
+          } };
+          return steps;
+        }).frames(8).warmup(3).metric('gpu').input(i => i + 1);`
+      );
+      expect(output.status, output.stderr || output.error?.message).toBe(0);
+      const { benches } = JSON.parse(output.stdout);
+      const { frames } = benches[0];
+      expect(frames.traces).toHaveLength(2);
+      expect(frames.summary.gpuMs.avg).toBeGreaterThan(0);
+      for (const trace of frames.traces) {
+        expect(trace.gpuMs).toHaveLength(8);
+        expect(trace.memoryBytes).toEqual([4, 5, 6, 7, 8, 9, 10, 11]);
+      }
+      const saved = loadResult(join(project, '.labs'), 'gpu');
+      expect(saved.files[0].benchmarks[0].runs[0].stats?.snapshot).toBe(11);
+    }
+  );
+
+  it.each(runtimes)(
     'times passes on the GPU and the rest on the CPU in %s',
     { timeout: 120_000 },
     (runtime, _, extra) => {
@@ -135,7 +221,7 @@ describe('GPU benches', () => {
       const cluster = Math.max(
         ...medians.map((m) => medians.filter((x) => Math.abs(x - m) / m < 0.15).length)
       );
-      expect(cluster).toBeGreaterThanOrEqual(3);
+      expect(cluster, `GPU medians in ns ${medians.join(', ')}`).toBeGreaterThanOrEqual(3);
       // Each compile sees fresh source, so it costs real driver work
       expect(stats.compile.kind).toBe('yield');
       const compile = [...stats.compile.samples].sort((a, b) => a - b);

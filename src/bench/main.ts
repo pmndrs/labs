@@ -3,10 +3,12 @@ export { do_not_optimize } from './lib/runtime.ts';
 import { COLOR_NAMES } from '../utils/ansi.ts';
 import { formatNs } from '../utils/units.ts';
 import { arch, colors, cpu, runtime, version } from './env.ts';
+import type { FrameOptions } from './frames.ts';
 import { measure } from './lib/measure.ts';
 import { _print, kind } from './lib/runtime.ts';
 import { renderReport, type RenderedCollection } from './render.ts';
 import {
+  type BlockJob,
   type BlockPlan,
   type Collection,
   type Context,
@@ -33,6 +35,7 @@ export const flags = {
 function planOverrides(plan?: BlockPlan): Record<string, unknown> {
   if (!plan) return {};
   return {
+    frameHz: plan.frameHz,
     batch: plan.batch,
     batch_samples: plan.batch_samples,
     batch_unroll: plan.batch_unroll,
@@ -50,6 +53,8 @@ export class B {
   _batch?: boolean;
   _gc = true;
   _gpu = false;
+  _frames?: FrameOptions<unknown>;
+
   flags: number = FLAGS;
   _highlight: string | false = false;
 
@@ -181,29 +186,31 @@ export class B {
       ..._tune,
       batch: this._batch ?? _tune.batch,
       $gpu: this._gpu,
+      $frames: this._frames,
       sample_gc: gcMode,
       // Allow browser adapters to skip collection when no native hook exists.
       gc: _tune.gc === false || 'function' === typeof _tune.gc ? _tune.gc : undefined,
 
-      heap:
-        _tune.heap ??
-        (await (async () => {
-          if ((globalThis.performance as any)?.memory) {
-            return () => (performance as any).memory.usedJSHeapSize;
-          }
-          // Bun exposes process memory and the last collection's heap, not live allocations.
-          if ((globalThis as any).Bun) return;
+      heap: this._frames
+        ? false
+        : (_tune.heap ??
+          (await (async () => {
+            if ((globalThis.performance as any)?.memory) {
+              return () => (performance as any).memory.usedJSHeapSize;
+            }
+            // Bun exposes process memory and the last collection's heap, not live allocations.
+            if ((globalThis as any).Bun) return;
 
-          try {
-            const _v8 = 'node:v8';
-            const { getHeapStatistics } = await import(_v8);
-            getHeapStatistics();
-            return () => {
-              const m = getHeapStatistics();
-              return m.used_heap_size + m.malloced_memory + m.external_memory;
-            };
-          } catch {}
-        })()),
+            try {
+              const _v8 = 'node:v8';
+              const { getHeapStatistics } = await import(_v8);
+              getHeapStatistics();
+              return () => {
+                const m = getHeapStatistics();
+                return m.used_heap_size + m.malloced_memory + m.external_memory;
+              };
+            } catch {}
+          })())),
     };
 
     if (kind === 'static') {
@@ -291,6 +298,48 @@ export class B {
   }
 }
 
+export class FrameTrial<Input> extends B {
+  override _frames: FrameOptions<Input> = {};
+
+  /** Target a live callback rate or run synchronously without pacing. */
+  hz(rate: number | 'uncapped'): this {
+    this._frames.hz = rate;
+    return this;
+  }
+
+  /** Set the simulation clock and budget for uncapped steps. */
+  stepHz(rate: number): this {
+    this._frames.stepHz = rate;
+    return this;
+  }
+
+  warmup(count: number): this {
+    this._frames.warmup = count;
+    return this;
+  }
+
+  frames(count: number): this {
+    this._frames.frames = count;
+    return this;
+  }
+
+  seed(value: number): this {
+    this._frames.seed = value;
+    return this;
+  }
+
+  metric(name: NonNullable<FrameOptions['metric']>): this {
+    this._frames.metric = name;
+    return this;
+  }
+
+  /** Prepare one input per step before timing begins. */
+  input(make: (frame: number, random: () => number) => Input): this {
+    this._frames.input = make;
+    return this;
+  }
+}
+
 // ------ collections ------
 
 export function boxplot(f: () => any): void | Promise<void> {
@@ -319,10 +368,14 @@ export function bench(n: any, fn?: any): B {
     n = fn.name || 'anonymous';
   }
 
+  return registerTrial(new B(n, fn));
+}
+
+export function registerTrial<T extends B>(trial: T): T {
   const collection = COLLECTIONS[COLLECTIONS.length - 1];
-  const b = new B(n, fn);
-  b._group = collection.id;
-  return (collection.trials.push(b), b);
+  trial._group = collection.id;
+  collection.trials.push(trial);
+  return trial;
 }
 
 export function compact(f: () => any): void | Promise<void> {
@@ -384,6 +437,21 @@ async function initCounters(arch: string | null, runtime: string | null): Promis
       if (err?.message?.includes?.('PermissionDenied')) $counters = false;
     }
   }
+}
+
+export function blockJobs(
+  jobs: Array<{ trial: B; index: number }>,
+  registry: Array<{ groupName: string }>
+): BlockJob[] {
+  return jobs.map(({ trial, index }) => ({
+    index,
+    name: trial._name || 'anonymous',
+    group: registry[index]?.groupName ?? '',
+    names: [...trial._names()],
+    gc: trial._gc !== false,
+    gpu: trial._gpu,
+    frames: !!trial._frames,
+  }));
 }
 
 /** Run one registered trial by its global registration index. */
@@ -569,7 +637,7 @@ const formats = {
             );
           else
             print(
-              `| ${run.name.padEnd(name_len)} | \`${`${formatNs(run.stats!.avg)}${run.stats!.kind === 'gpu' ? '/pass' : '/iter'}`.padStart(14)}\` | \`${formatNs(run.stats!.min).padStart(9)}\` | \`${formatNs(run.stats!.p75).padStart(9)}\` | \`${formatNs(run.stats!.p99).padStart(9)}\` | \`${formatNs(run.stats!.max).padStart(9)}\` |`
+              `| ${run.name.padEnd(name_len)} | \`${`${formatNs(run.stats!.avg)}${run.stats!.frames ? '/frame' : run.stats!.kind === 'gpu' ? '/pass' : '/iter'}`.padStart(14)}\` | \`${formatNs(run.stats!.min).padStart(9)}\` | \`${formatNs(run.stats!.p75).padStart(9)}\` | \`${formatNs(run.stats!.p99).padStart(9)}\` | \`${formatNs(run.stats!.max).padStart(9)}\` |`
             );
         }
       }

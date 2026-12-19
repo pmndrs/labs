@@ -14,8 +14,8 @@ import {
   type SavedFile,
   type SavedResult,
   type FreqSample,
-  pairedFreqDrift,
 } from './store.ts';
+import { cpuCalibration } from './calibration.ts';
 import { BLUE, BOLD, DIM, GREEN, RED, RESET, YELLOW } from './utils/ansi.ts';
 import { visibleLength } from './utils/format.ts';
 
@@ -103,6 +103,7 @@ export function collectDiagnostics(
 
 export interface ReportInput {
   envData: FreqSample[];
+  files?: SavedFile[];
   /** Readings the interleaved partner took in the same minutes. */
   paired?: FreqSample[];
   cpu?: string | null;
@@ -130,16 +131,16 @@ export function printReportBox(input: ReportInput): void {
     lines.push('');
   }
   if (envData.length > 0) {
-    const allFreqs = envData.flatMap((e) => [e.runFreq, e.postFreq]);
-    const min = Math.min(...allFreqs);
-    const max = Math.max(...allFreqs);
-    const drift = (max - min) / ((max + min) / 2);
-    const pairDrift = paired && pairedFreqDrift(envData, paired);
+    const {
+      cpuSpeedVaried: drift,
+      pairedDrift: pairDrift,
+      stable,
+    } = cpuCalibration(envData, paired, input.files);
     const detail =
       `${(drift * 100).toFixed(1)}% drift` +
       (pairDrift === undefined ? '' : `, ${(pairDrift * 100).toFixed(1)}% between paired blocks`);
 
-    const indicator = (pairDrift ?? drift) > 0.05 ? `${YELLOW}⚠` : `${GREEN}✔`;
+    const indicator = !stable ? `${YELLOW}⚠` : `${GREEN}✔`;
     lines.push(`${indicator} CPU calibration${RESET} ${DIM}${detail}${RESET}`);
     lines.push('');
   }
@@ -236,13 +237,11 @@ export function printRunSummary(
       .join('  ') + ` ${DIM}(${total})${RESET}`,
   ]);
   if (envData.length > 0) {
-    const freqs = envData.flatMap((e) => [e.runFreq, e.postFreq]);
-    const min = Math.min(...freqs);
-    const max = Math.max(...freqs);
-    // The empty-call probe tracks available CPU speed, not a hardware clock
-    const drift = (max - min) / ((max + min) / 2);
-    const pairDrift = input.paired && pairedFreqDrift(envData, input.paired);
-    const stable = (pairDrift ?? drift) <= 0.05;
+    const {
+      cpuSpeedVaried: drift,
+      pairedDrift: pairDrift,
+      stable,
+    } = cpuCalibration(envData, input.paired, input.files);
     rows.push([
       'CPU',
       `speed varied ${(drift * 100).toFixed(0)}%  ` +
@@ -294,6 +293,8 @@ export function replayReport(result: SavedResult, config: LabsConfig): void {
   for (const file of result.files) collectDiagnostics(file.benchmarks, config.minDelta, diagnostics);
   printReportBox({
     envData: result.environment?.freqs ?? [],
+    paired: result.environment?.paired,
+    files: result.files,
     cpu: result.hardware.cpu,
     blocks: result.blocks ?? 1,
     minDelta: config.minDelta,

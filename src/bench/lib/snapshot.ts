@@ -76,12 +76,40 @@ function numeric(value: unknown, budget: { left: number }): Snapshot | null {
   return out;
 }
 
+function digest(text: string) {
+  return bytesToHex(sha256(new TextEncoder().encode(text))).slice(0, 16);
+}
+
 /** Preserves numeric values and hashes other outputs. */
 export function toSnapshot(value: unknown): Snapshot {
-  return (
-    numeric(value, { left: 16384 }) ??
-    bytesToHex(sha256(new TextEncoder().encode(serialize(value)))).slice(0, 16)
-  );
+  return numeric(value, { left: 16384 }) ?? digest(serialize(value));
+}
+
+/** Replay inputs preserve iteration order, sparse slots and shared references within a step. */
+export function inputDigest(inputs: unknown[]) {
+  const ids = new Map<object, number>();
+  function encode(value: unknown): unknown {
+    if (typeof value === 'function' || typeof value === 'symbol')
+      throw new TypeError('Unsupported frame input ' + typeof value);
+    if (typeof value === 'number' && Object.is(value, -0)) return '-0';
+    if (value === null || typeof value !== 'object') return serialize(value);
+    const id = ids.get(value);
+    if (id !== undefined) return ['ref', id];
+    ids.set(value, ids.size);
+    if (value instanceof Map)
+      return ['map', ...Array.from(value, ([k, v]) => [encode(k), encode(v)])];
+    if (value instanceof Set) return ['set', ...Array.from(value, encode)];
+    if (ArrayBuffer.isView(value))
+      return [value.constructor.name, value.byteOffset, value.byteLength, encode(value.buffer)];
+    if (value instanceof ArrayBuffer) return ['bytes', bytesToHex(new Uint8Array(value))];
+    if (value instanceof Date || value instanceof RegExp) return serialize(value);
+    if (Array.isArray(value) || Object.getPrototypeOf(value) === Object.prototype) {
+      const entries = Object.entries(value).map(([key, item]) => [key, encode(item)]);
+      return Array.isArray(value) ? ['array', value.length, entries] : ['object', entries];
+    }
+    throw new TypeError('Unsupported frame input ' + Object.prototype.toString.call(value));
+  }
+  return digest(JSON.stringify(inputs.map(encode)));
 }
 
 /** Compares finite numbers with relative tolerance and an absolute floor at one. */

@@ -1,0 +1,8 @@
+{
+  "name": "labs-frame-example",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "bench": "node ../../src/cli/cli.ts"
+  }
+}

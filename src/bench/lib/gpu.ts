@@ -1,5 +1,7 @@
 /// <reference types="@webgpu/types" />
 
+import { now } from './runtime.ts';
+
 let shared: Promise<GPUDevice> | undefined;
 
 /** The WebGPU device GPU benches share, created once with timestamp queries. */
@@ -14,6 +16,57 @@ export function gpuDevice(): Promise<GPUDevice> {
     }
     return adapter.requestDevice({ requiredFeatures: ['timestamp-query'] });
   })());
+}
+
+/** Texture views are opaque after creation. Remember the extent of the selected mip. */
+function trackRenderViews() {
+  const views = new WeakMap<GPUTextureView, { width: number; height: number }>();
+  const original = Object.getOwnPropertyDescriptor(GPUTexture.prototype, 'createView')!;
+  const createView: GPUTexture['createView'] = original.value;
+  GPUTexture.prototype.createView = function (descriptor) {
+    const view = createView.call(this, descriptor);
+    if (descriptor?.baseMipLevel) {
+      const scale = 2 ** descriptor.baseMipLevel;
+      views.set(view, {
+        width: Math.max(1, Math.floor(this.width / scale)),
+        height: Math.max(1, Math.floor(this.height / scale)),
+      });
+    } else views.set(view, this);
+    return view;
+  };
+  return {
+    views,
+    restore() {
+      Object.defineProperty(GPUTexture.prototype, 'createView', original);
+    },
+  };
+}
+
+/** One validation scope covers setup and all submissions without waiting between passes. */
+export function gpuScope(frames = false) {
+  let request: Promise<GPUDevice> | undefined;
+  let targets: ReturnType<typeof trackRenderViews> | undefined;
+  return {
+    get: () =>
+      (request ??= gpuDevice().then((device) => {
+        if (frames) targets = trackRenderViews();
+        device.pushErrorScope('validation');
+        return device;
+      })),
+    renderSize(view: GPUTextureView | GPUTexture) {
+      const size = 'width' in view ? view : targets?.views.get(view);
+      if (!size) throw new Error('Create frame render targets during benchmark setup or rendering');
+      return size;
+    },
+    async finish() {
+      // Setup may have handled an unavailable device before a scope opened.
+      const device = await request?.catch(() => undefined);
+      targets?.restore();
+      if (!device) return;
+      const error = await device.popErrorScope();
+      if (error) throw new Error('WebGPU validation failed: ' + error.message);
+    },
+  };
 }
 
 let fresh = 0;
@@ -38,35 +91,57 @@ export type TimedPass = (() => Promise<number>) & {
   finish(): Promise<void>;
 };
 
-export function timedPass(
-  device: GPUDevice,
-  encode: (encoder: GPUCommandEncoder, timestampWrites: GPUComputePassTimestampWrites) => void
-): TimedPass {
-  const slots = Array.from({ length: 4 }, () => ({
-    query: device.createQuerySet({ type: 'timestamp', count: 2 }),
-    resolve: device.createBuffer({
-      size: 16,
-      usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC,
-    }),
-    read: device.createBuffer({ size: 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }),
-  }));
+type Encode<T = void> = (encoder: GPUCommandEncoder, timestamps: GPUComputePassTimestampWrites) => T;
+
+/** Reuse the query pair in submission order. A replay reads every interval in one mapping. */
+function timestampBuffer(device: GPUDevice, count: number) {
+  const query = device.createQuerySet({ type: 'timestamp', count: 2 });
+  const resolve = device.createBuffer({
+    size: 16,
+    usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC,
+  });
+  const read = device.createBuffer({
+    size: count * 16,
+    usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+  });
+  const timestamps = { querySet: query, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 };
+  return {
+    submit<T>(encode: Encode<T>, index = 0) {
+      const encoder = device.createCommandEncoder();
+      const result = encode(encoder, timestamps);
+      encoder.resolveQuerySet(query, 0, 2, resolve, 0);
+      encoder.copyBufferToBuffer(resolve, 0, read, index * 16, 16);
+      device.queue.submit([encoder.finish()]);
+      return result;
+    },
+    async read<T>(consume: (stamps: BigUint64Array) => T): Promise<T> {
+      await read.mapAsync(GPUMapMode.READ);
+      try {
+        return consume(new BigUint64Array(read.getMappedRange()));
+      } finally {
+        read.unmap();
+      }
+    },
+    dispose() {
+      query.destroy();
+      resolve.destroy();
+      read.destroy();
+    },
+  };
+}
+
+function elapsedNs(stamps: BigUint64Array, index = 0) {
+  return Number(stamps[2 * index + 1] - stamps[2 * index]);
+}
+
+export function timedPass(device: GPUDevice, encode: Encode): TimedPass {
+  const slots = Array.from({ length: 4 }, () => timestampBuffer(device, 1));
   let next = 0;
-  // Synchronous encoding and submission can inline into the prepared pass.
-  // Only the readback waits.
   const enqueue = () => {
     pass.encodes++;
-    const { query, resolve, read } = slots[next++ % slots.length];
-    const encoder = device.createCommandEncoder();
-    encode(encoder, { querySet: query, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 });
-    encoder.resolveQuerySet(query, 0, 2, resolve, 0);
-    encoder.copyBufferToBuffer(resolve, 0, read, 0, 16);
-    device.queue.submit([encoder.finish()]);
-    return read.mapAsync(GPUMapMode.READ).then(() => {
-      const stamps = new BigInt64Array(read.getMappedRange());
-      const time = Number(stamps[1] - stamps[0]);
-      read.unmap();
-      return time;
-    });
+    const slot = slots[next++ % slots.length];
+    slot.submit(encode);
+    return slot.read(elapsedNs);
   };
   const inflight: Array<Promise<number>> = [];
   const pass: TimedPass = Object.assign(
@@ -81,11 +156,10 @@ export function timedPass(
       calls: 0,
       encodes: 0,
       async finish() {
-        await Promise.all(inflight.splice(0));
-        for (const { query, resolve, read } of slots) {
-          query.destroy();
-          resolve.destroy();
-          read.destroy();
+        try {
+          await Promise.all(inflight.splice(0));
+        } finally {
+          for (const slot of slots) slot.dispose();
         }
       },
     }
@@ -150,27 +224,69 @@ export function meterAllocations(device: GPUDevice): { bytes(): number; stop(): 
   };
 }
 
-export function computePass(
-  device: GPUDevice,
-  fill: (pass: GPUComputePassEncoder) => void
-): TimedPass {
-  return timedPass(device, (encoder, timestampWrites) => {
+export type GpuPass<Input, Result> =
+  | { compute: (pass: GPUComputePassEncoder, input: Input) => Result }
+  | {
+      render: GPURenderPassDescriptor | ((input: Input) => GPURenderPassDescriptor);
+      draw: (pass: GPURenderPassEncoder, input: Input) => Result;
+    };
+
+/** Issue the same timestamped pass for a continuous benchmark or one simulation step. */
+function encodePass<Input, Result>(
+  spec: GpuPass<Input, Result>,
+  encoder: GPUCommandEncoder,
+  timestampWrites: GPUComputePassTimestampWrites,
+  input: Input,
+  onTarget?: (view: GPUTextureView | GPUTexture) => void
+): Result {
+  if ('compute' in spec) {
     const pass = encoder.beginComputePass({ timestampWrites });
-    fill(pass);
+    const result = spec.compute(pass, input);
     pass.end();
-  });
+    return result;
+  }
+  const { render } = spec;
+  const descriptor = typeof render === 'function' ? render(input) : render;
+  const passDescriptor = { ...descriptor, timestampWrites };
+  if (onTarget) {
+    const colors = passDescriptor.colorAttachments;
+    if (!Array.isArray(colors))
+      passDescriptor.colorAttachments = Array.from<GPURenderPassColorAttachment | null>(colors);
+    // All attachments in a valid pass share the same render extent.
+    const target =
+      passDescriptor.colorAttachments.find(Boolean)?.view ??
+      passDescriptor.depthStencilAttachment?.view;
+    if (target) onTarget(target);
+  }
+  const pass = encoder.beginRenderPass(passDescriptor);
+  const result = spec.draw(pass, input);
+  pass.end();
+  return result;
 }
 
-export function renderPass(
+export function gpuPass(device: GPUDevice, spec: GpuPass<void, void>) {
+  return timedPass(device, (encoder, timestamps) => encodePass(spec, encoder, timestamps, undefined));
+}
+
+/** One submission per step. Warm-up reuses the first slot until sampling starts. */
+export function recordPass<Input, Result>(
   device: GPUDevice,
-  descriptor: GPURenderPassDescriptor,
-  draw: (pass: GPURenderPassEncoder) => void
-): TimedPass {
-  return timedPass(device, (encoder, timestampWrites) => {
-    const pass = encoder.beginRenderPass({ ...descriptor, timestampWrites });
-    draw(pass);
-    pass.end();
-  });
+  spec: GpuPass<Input, Result>,
+  count: number,
+  onTarget: (view: GPUTextureView | GPUTexture) => void
+) {
+  const buffer = timestampBuffer(device, count);
+  return {
+    step(input: Input, index: number) {
+      return buffer.submit(
+        (encoder, timestamps) => encodePass(spec, encoder, timestamps, input, onTarget),
+        Math.max(0, index)
+      );
+    },
+    read: () =>
+      buffer.read((stamps) => Array.from({ length: count }, (_, i) => elapsedNs(stamps, i))),
+    dispose: () => buffer.dispose(),
+  };
 }
 
 /**
@@ -194,10 +310,12 @@ export async function probeGpuRate(device: GPUDevice): Promise<number> {
     layout: pipeline.getBindGroupLayout(0),
     entries: [{ binding: 0, resource: { buffer } }],
   });
-  const pass = computePass(device, (pass) => {
-    pass.setPipeline(pipeline);
-    pass.setBindGroup(0, bind);
-    pass.dispatchWorkgroups(4096);
+  const pass = gpuPass(device, {
+    compute(pass) {
+      pass.setPipeline(pipeline);
+      pass.setBindGroup(0, bind);
+      pass.dispatchWorkgroups(4096);
+    },
   });
   const times: number[] = [];
   for (let i = 0; i < 64; i++) times.push(await pass());
@@ -205,4 +323,37 @@ export async function probeGpuRate(device: GPUDevice): Promise<number> {
   await pass.finish();
   buffer.destroy();
   return 1 / settled[settled.length >> 1];
+}
+
+/** Read GPU timestamps only after the last frame so the render queue stays asynchronous. */
+export function webglTimer(gl: WebGL2RenderingContext) {
+  const ext = gl.getExtension('EXT_disjoint_timer_query_webgl2');
+  if (!ext) return;
+  const queries: WebGLQuery[] = [];
+  gl.getParameter(ext.GPU_DISJOINT_EXT);
+  return {
+    begin() {
+      const query = gl.createQuery();
+      if (!query) throw new Error('Could not allocate a GPU timer query');
+      queries.push(query);
+      gl.beginQuery(ext.TIME_ELAPSED_EXT, query);
+    },
+    end() {
+      gl.endQuery(ext.TIME_ELAPSED_EXT);
+    },
+    async read() {
+      const until = now() + 2e9;
+      gl.flush();
+      while (!gl.getQueryParameter(queries.at(-1)!, gl.QUERY_RESULT_AVAILABLE)) {
+        if (gl.isContextLost() || now() >= until) return;
+        await new Promise((resolve) => setTimeout(resolve, 4));
+      }
+      if (gl.getParameter(ext.GPU_DISJOINT_EXT)) return;
+      const values = queries.map((q): number => gl.getQueryParameter(q, gl.QUERY_RESULT));
+      return values;
+    },
+    dispose() {
+      for (const query of queries) gl.deleteQuery(query);
+    },
+  };
 }

@@ -235,6 +235,205 @@ describe('comparing checkouts through the CLI', () => {
 
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
+  it('checks the final state of later frame replays before judging speed', { timeout: 40000 }, () => {
+    const file = join(project, 'benches', 'scene.bench.ts');
+    const source = `import { bench } from '@pmndrs/labs';
+      import { existsSync, writeFileSync } from 'node:fs';
+      bench.frames('scene', function*(){
+        yield () => {};
+        return 10;
+      }).hz('uncapped').frames(2).warmup(0);`;
+    writeFileSync(file, source);
+    git('add', '.');
+    git('commit', '-qm', 'scene');
+    const config = join(project, 'labs.config.ts');
+    const original = readFileSync(config, 'utf8');
+    const tolerance = (value: number) =>
+      writeFileSync(config, original.replace('blocks: 2', `blocks: 2, snapshotTolerance: ${value}`));
+    tolerance(0.01);
+    const vary = (first: number, next: number) => {
+      writeFileSync(
+        file,
+        source.replace(
+          'return 10;',
+          `
+        const seen = existsSync('seen');
+        writeFileSync('seen', '');
+        return seen ? ${next} : ${first};`
+        )
+      );
+    };
+    // Each step is within 1% of the previous value, but the second exceeds 1% of the baseline.
+    vary(10.08, 10.16);
+    const output = cli('scene', '--against', 'HEAD', '--json');
+    expect(output.status, output.stderr).toBe(1);
+    expect(JSON.parse(output.stdout).comparison.benches[0].verdict).toBe('changed');
+    const reopened = cli('compare', '--last', '--json');
+    expect(reopened.status, reopened.stderr).toBe(1);
+    expect(JSON.parse(reopened.stdout).benches[0].verdict).toBe('changed');
+
+    tolerance(0.02);
+    const relaxed = cli('compare', '--last', '--json');
+    expect(relaxed.status, relaxed.stderr).toBe(0);
+    expect(JSON.parse(relaxed.stdout).benches[0].verdict).toBe('inconclusive');
+
+    tolerance(0.01);
+    rmSync(join(project, 'seen'));
+    vary(10.08, 9.92);
+    const within = cli('scene', '--against', 'HEAD', '--no-save', '--json');
+    expect(within.status, within.stderr).toBe(0);
+    expect(JSON.parse(within.stdout).comparison.benches[0].verdict).toBe('inconclusive');
+  });
+
+  it(
+    'pairs every shared frame replay across additions, removals and reordering',
+    { timeout: 40000 },
+    () => {
+      const file = join(project, 'benches', 'scene.bench.ts');
+      const write = (names: string[]) =>
+        writeFileSync(
+          file,
+          `import { bench } from '@pmndrs/labs';
+      for (const name of ${JSON.stringify(names)}) {
+        bench.frames(name, function*(){
+          yield () => {};
+        }).hz('uncapped').frames(2).warmup(0);
+      }`
+        );
+      write(['b', 'removed', 'd']);
+      git('add', '.');
+      git('commit', '-qm', 'scenes');
+      write(['a', 'd', 'c', 'b', 'e']);
+      const output = cli('scene', '--against', 'HEAD', '--no-save', '--json');
+      expect(output.status, output.stderr).toBe(0);
+      const { benches, reference, comparison } = JSON.parse(output.stdout);
+      for (const name of ['b', 'd']) {
+        const pairs = (rows: typeof benches) =>
+          rows
+            .find((b: { name: string }) => b.name === name)
+            .frames.traces.map((t: { pair: string }) => t.pair);
+        expect(pairs(benches)).toEqual([expect.any(String), expect.any(String)]);
+        expect(pairs(benches)).toEqual(pairs(reference.benches));
+        expect(comparison.benches).toContainEqual(expect.objectContaining({ name, paired: true }));
+      }
+    }
+  );
+
+  it('refuses different arguments under the same scene name', { timeout: 40000 }, () => {
+    const file = join(project, 'benches', 'scene.bench.ts');
+    const source = `import { bench } from '@pmndrs/labs';
+      bench.frames('scene', function*({get}){
+        const size = get('size');
+        yield () => ({ drawCalls: size });
+      }).args('size', [1000]).hz('uncapped').frames(3).warmup(0);`;
+    writeFileSync(file, source);
+    git('add', '.');
+    git('commit', '-qm', 'scene');
+    writeFileSync(file, source.replace('1000', '200'));
+    const output = cli('scene', '--against', 'HEAD', '--json');
+    expect(output.status, output.stderr).toBe(0);
+    const { benches, reference, comparison } = JSON.parse(output.stdout);
+    expect(benches[0].frames.args).not.toBe(reference.benches[0].frames.args);
+    expect(comparison.benches[0]).toMatchObject({
+      verdict: 'skipped',
+      reason: expect.stringContaining('args'),
+    });
+    const replay = cli('compare', '--last', '--json');
+    expect(JSON.parse(replay.stdout).benches).toEqual(comparison.benches);
+  });
+
+  it('times matching argument cases back to back with separate probes', { timeout: 40000 }, () => {
+    const path = join(dir, 'order');
+    const file = join(project, 'benches', 'scene.bench.ts');
+    const write = (side: string, sizes: number[]) =>
+      writeFileSync(
+        file,
+        `
+      import {bench} from '@pmndrs/labs'
+      import {appendFileSync} from 'node:fs'
+      bench.frames('scene $size',function*({get}){
+        appendFileSync(${JSON.stringify(path)}, '${side}'+get('size'))
+        yield ()=>{}
+      }).args('size',${JSON.stringify(sizes)}).hz('uncapped').warmup(0).frames(3)
+    `
+      );
+    write('A', [1, 2, 3]);
+    git('add', '.');
+    git('commit', '-qm', 'cases');
+    write('B', [3, 1, 2]);
+    const output = cli('scene', '--against', 'HEAD', '--no-save', '--json');
+    expect(output.status, output.stderr).toBe(0);
+    const { benches, reference } = JSON.parse(output.stdout);
+    const order = readFileSync(path, 'utf8');
+    const pairs = new Set<string>();
+    for (let i = 0; i < 6; i++) {
+      const size = 1 + (i % 3);
+      expect(order.slice(i * 4, i * 4 + 4)).toMatch(
+        new RegExp('^(A' + size + 'B' + size + '|B' + size + 'A' + size + ')$')
+      );
+      const row = (rows: typeof benches) =>
+        rows.find((b: { name: string }) => b.name === 'scene ' + size).frames.traces[
+          Math.floor(i / 3)
+        ];
+      const trace = row(benches);
+      expect(trace.pair).toBeTruthy();
+      expect(trace.pair).toBe(row(reference.benches).pair);
+      expect(trace.cpuRate).toBeGreaterThan(0);
+      expect(trace.pairedCpuRate).toBe(row(reference.benches).cpuRate);
+      expect(row(reference.benches).pairedCpuRate).toBe(trace.cpuRate);
+      pairs.add(trace.pair);
+    }
+    expect(pairs.size).toBe(6);
+  });
+
+  it('keeps quick runs out of the baseline', { timeout: 40000 }, () => {
+    const labs = join(project, '.labs');
+    const preview = cli('value', '--quick', '-n', 'preview', '--json');
+    expect(preview.status, preview.stderr).toBe(0);
+    expect(JSON.parse(preview.stdout)).toMatchObject({ saved: true, baseline: false });
+    expect(getBaseline(labs)).toBeUndefined();
+    expect(cli('baseline', 'preview').status).toBe(1);
+    expect(cli('value', '--quick', '--baseline').status).toBe(1);
+    const full = cli('value', '-n', 'full', '--json');
+    expect(full.status, full.stderr).toBe(0);
+    expect(getBaseline(labs)).toBe('full');
+    expect(cli('value', '--quick', '-n', 'full', '--force').status).toBe(1);
+  });
+
+  it('pairs frame replays and refuses a different action sequence', { timeout: 40000 }, () => {
+    const file = join(project, 'benches', 'scene.bench.ts');
+    const code = `import { bench } from '@pmndrs/labs'
+      bench.frames<number>('scene', function*(){
+        let x=0
+        yield ({input})=>{x+=input}
+        return x
+      }).hz(120).frames(6).warmup(2).input(i=>i+1)`;
+    writeFileSync(file, code);
+    git('add', '.');
+    git('commit', '-qm', 'scene');
+    const output = cli('scene', '--against', 'HEAD', '--json');
+    expect(output.status, output.stderr).toBe(0);
+    const { benches, reference, comparison } = JSON.parse(output.stdout);
+    const frames = benches[0].frames;
+    expect(frames.traces).toHaveLength(2);
+    expect(frames.traces[0].intervalMs).toHaveLength(6);
+    expect(frames.traces[0].pair).toBeTruthy();
+    expect(frames.traces[0].pair).toEqual(reference.benches[0].frames.traces[0].pair);
+    expect(comparison.benches[0]).toMatchObject({ paired: true, verdict: 'inconclusive' });
+    const replay = cli('compare', '--last', '--json');
+    expect(JSON.parse(replay.stdout).benches).toEqual(comparison.benches);
+
+    writeFileSync(file, code.replace('i+1', 'i+2'));
+    const quick = cli('scene', '--against', 'HEAD', '--quick', '--no-save', '--json');
+    expect(quick.status, quick.stderr).toBe(0);
+    const changed = JSON.parse(quick.stdout);
+    expect(changed.benches[0].frames.traces).toHaveLength(1);
+    expect(changed.comparison.benches[0]).toMatchObject({
+      verdict: 'skipped',
+      reason: expect.stringContaining('inputs'),
+    });
+  });
+
   it(
     'measures both checkouts with separate Labs installs and their own working directories',
     { timeout: 40_000 },

@@ -173,18 +173,68 @@ bench --runtime chrome # or webkit
 
 Results show time per pass and VRAM use. See the [GPU example](examples/gpu) for a complete suite.
 
+### Frames
+
+Use `bench.frames` to replay the same inputs and spot stutters. This WebGL 2 example measures GPU time along a fixed camera path.
+
+```ts
+// flight.bench.ts
+import { bench } from '@pmndrs/labs'
+
+bench
+  .frames<number>('flight', function* ({ random }) {
+    const scene = createScene(random)
+    yield {
+      gl: scene.gl,
+      step({ time, input }) {
+        scene.moveCamera(input)
+        scene.render(time)
+      },
+    }
+    return scene.positions()
+  })
+  .input((frame) => Math.sin(frame / 30))
+  .metric('gpu')
+```
+
+```sh
+bench flight --runtime chrome --quick --no-save # Preview one replay
+bench flight --runtime chrome --against main    # Compare with main
+```
+
+Results show FPS, frame time percentiles, and long gaps. Graphs plot frame intervals, work time, and GPU time when available. See the [frame examples](examples/frames).
+
+<details>
+<summary>Frame options</summary>
+
+- **Live** follows the browser’s animation callbacks or runs at 60 Hz in Node.js and Bun. Use `.hz(30)` to set a target. Labs rejects a target if two idle checks show it can’t be paced evenly. Slow replays still get a result and a warning.
+- **Uncapped** runs steps back to back in any runtime with `.hz('uncapped')`. Use `.stepHz(120)` to change the simulation clock and frame budget from 60 Hz.
+- **Timing** defaults to `.warmup(60).frames(180)`. `time` and `delta` advance in fixed steps. A stall stretches the measured interval. Every action still runs once.
+- **Inputs** are prepared before timing with `.input((frame, random) => …)`. Frames start at zero and include warm-up. `.seed(1)` controls input and setup randomness. `bench.frames<number>` types both the input callback’s return value and the step’s `input`.
+- **Comparison** defaults to `.metric('stutter')` for time lost to long gaps or `.metric('work')` for median step time when uncapped. Choose `interval` for average frame time or `gpu` for median GPU time.
+- **Simulation** benchmarks yield a synchronous step. Each step can return `drawCalls` and `memoryBytes`.
+- **WebGPU** uses `await gpu` in setup and the same passes as `bench.gpu`. Pass callbacks receive the frame as their second argument. Use `render(frame)` for a fresh canvas view.
+
+</details>
+
 ## Guarantees
 
-- Labs warms up until typical timings settle, even if individual calls vary. If time runs out first, Labs continues with a warning.
+- Labs warms up microbenchmarks until typical timings settle. If time runs out first, Labs continues with a warning.
+- Labs replays each action once at a fixed time step. Comparisons require matching arguments, settings, input order and render sizes.
 - Labs checks warmed calls against clock resolution, batches fast calls by default and warns when samples are too short.
 - Each block runs in a fresh process with the same sampling plan. Warm-up and heap checks stay outside the timings. Labs keeps every recorded sample, including GC pauses.
 - Labs flags timing shifts, compiler changes and variation in machine speed.
-- Labs uses every block for the verdict, estimated change and confidence interval. Each block must have a positive, finite median time.
+- Each fresh process contributes one observation. Microbenchmarks require positive, finite block medians. Frame replays require measurable elapsed time.
 - Labs gives a verdict for every valid comparison, even when it reports warnings.
 
 ### Statistical model
 
-Each fresh process contributes one median time, giving eight observations per version by default. Labs compares the baseline and candidate medians with a two-sided Mann–Whitney U test and estimates the relative change with the Hodges–Lehmann estimator. By default, a speed verdict needs both `p ≤ 0.05` and an estimated change of at least 5%. A neutral result means the measurements did not establish a change of that size. [Full statistical method](docs/statistical-model.md)
+Labs defaults to eight fresh processes per version, a significance cutoff of `p ≤ 0.05`, and a minimum change of 5%.
+
+- **Microbenchmarks** use a two-sided Mann–Whitney U test on process medians. The Hodges–Lehmann estimator gives the relative change.
+- **Frames** use a two-sided permutation test on the difference in means across replays. `--against` runs matching cases back to back in random order. For stutter, Labs measures change relative to one frame period.
+
+[Full statistical method](docs/statistical-model.md)
 
 ### Test correctness
 
@@ -199,7 +249,7 @@ bench('sort', function* () {
 })
 ```
 
-Return the result from the generator to compare it automatically against the baseline's output.
+Return the result from the generator to compare it automatically against the baseline's output. For frames, Labs checks every replay against the first baseline output using `snapshotTolerance`.
 
 ```ts
 bench('sort', function* () {
@@ -230,6 +280,7 @@ pnpm bench                         # Run all benchmarks and save the result
 pnpm bench vec3 "@stress"          # Filter by file name and tag
 pnpm bench --filter normalize      # Filter by group or benchmark name
 pnpm bench --no-save               # Run without saving
+pnpm bench --quick                 # Preview one block (cannot be a baseline)
 
 # Set a baseline
 pnpm bench --baseline -n before    # Run and save a new baseline
@@ -278,11 +329,11 @@ pnpm --silent bench --json > run.json
 pnpm --silent bench compare before after --json --fail-on-slower > comparison.json
 ```
 
-| Exit code | Default comparison                        | With slowdown checks in CI                                                   |
-| --------- | ----------------------------------------- | ---------------------------------------------------------------------------- |
-| 0         | Comparison completed successfully.        | All checks passed.                                                           |
-| 1         | A benchmark failed or its output changed. | A failure, changed output, or slowdown.                                      |
-| 2         | —                                         | A comparison was skipped or inconclusive, or the candidate run was unstable. |
+| Exit code | Default comparison                        | With slowdown checks in CI                                                 |
+| --------- | ----------------------------------------- | -------------------------------------------------------------------------- |
+| 0         | Comparison completed successfully.        | All checks passed.                                                         |
+| 1         | A benchmark failed or its output changed. | A failure, changed output, or slowdown.                                    |
+| 2         | —                                         | A comparison was skipped or inconclusive, or CPU calibration was unstable. |
 
 If both 1 and 2 apply, Labs returns 1.
 

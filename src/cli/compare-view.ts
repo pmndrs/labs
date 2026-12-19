@@ -1,3 +1,4 @@
+import { frameChange, frameComparisonReport } from '../bench/format/frames.ts';
 import { gcLabel } from '../bench/format/gc.ts';
 import type { GcStats } from '../bench/types.ts';
 import type { BenchResult, CompareResult, EligibleBench } from '../compare.ts';
@@ -25,7 +26,7 @@ import { TerminalCanvas, terminalText, textWidth, wrapWarnings, wrapText } from 
 import { runtimeLabel } from './utils.ts';
 
 function style(bench: BenchResult) {
-  if (bench.kind === 'eligible') {
+  if (bench.kind === 'eligible' || bench.kind === 'frames') {
     const color = { faster: GREEN, slower: RED, inconclusive: YELLOW, neutral: GRAY };
     return { label: bench.verdict, color: color[bench.verdict] };
   }
@@ -228,7 +229,8 @@ function detailLines(
   const note = (text: string, color = GRAY) => {
     for (const line of wrapText(text, width)) canvas.put(y++, 0, line, color);
   };
-  const warnings = bench.kind === 'eligible' ? [...(bench.warnings ?? [])] : [];
+  const warnings =
+    bench.kind === 'eligible' || bench.kind === 'frames' ? [...(bench.warnings ?? [])] : [];
   if (bench.kind === 'eligible' && bench.comparisonResolution > config.minDelta) {
     warnings.push(
       `min detectable change ±${Number((bench.comparisonResolution * 100).toPrecision(2))}%`
@@ -247,6 +249,20 @@ function detailLines(
     } else {
       consistency(canvas, bench, y, 0, width);
       confidenceInterval(canvas, bench, result, config, y + 6, 0, width);
+    }
+  } else if (bench.kind === 'frames') {
+    y++;
+    for (const row of frameComparisonReport(bench, width)) {
+      note(
+        row,
+        row.startsWith('A ')
+          ? CYAN
+          : row.startsWith('B ')
+            ? MAGENTA
+            : row.startsWith('─')
+              ? DARK_GRAY
+              : WHITE
+      );
     }
   } else if (bench.kind === 'changed') {
     note('output changed', RED);
@@ -319,7 +335,7 @@ export function renderCompareView(
   const details = detailLines(result, config, selected, innerWidth, colors, pinned ? [] : warnings);
   const detailHeight = Math.min(
     details.length + 1,
-    innerWidth >= 71 ? 16 : 24,
+    innerWidth >= 71 && result.benches[selected]?.kind !== 'frames' ? 16 : 24,
     height - 8,
     height - header - 4
   );
@@ -388,7 +404,11 @@ export function renderCompareView(
   listRow(
     header,
     'benchmark',
-    wide ? ['baseline p50', 'candidate p50', 'change', 'verdict'] : ['change', 'verdict'],
+    wide
+      ? result.benches.some((b) => b.kind === 'frames')
+        ? ['baseline', 'candidate', 'change', 'verdict']
+        : ['baseline p50', 'candidate p50', 'change', 'verdict']
+      : ['change', 'verdict'],
     wide ? [CYAN, MAGENTA, GRAY, GRAY] : [GRAY, GRAY]
   );
   const entries: Array<{ text?: string; color?: string; index?: number }> = [];
@@ -424,11 +444,18 @@ export function renderCompareView(
     const active = entry.index === selected;
     if (active) canvas.fill(row, '\x1b[48;5;236m' + WHITE);
     const title = `${active ? '›' : ' '}${wide ? '   ' : ' '}${name(bench)}`;
-    const delta = bench.kind === 'eligible' ? formatDelta(bench.hl) : '—';
+    const delta =
+      bench.kind === 'eligible'
+        ? formatDelta(bench.hl)
+        : bench.kind === 'frames'
+          ? frameChange(bench)
+          : '—';
     const times =
-      bench.kind === 'eligible' || bench.kind === 'changed'
-        ? [formatNs(bench.baselineP50), formatNs(bench.candidateP50)]
-        : ['—', '—'];
+      bench.kind === 'frames'
+        ? [bench.baselineMs.toFixed(2) + ' ms', bench.candidateMs.toFixed(2) + ' ms']
+        : bench.kind === 'eligible' || bench.kind === 'changed'
+          ? [formatNs(bench.baselineP50), formatNs(bench.candidateP50)]
+          : ['—', '—'];
     const ink = active && color === GRAY ? WHITE : color;
     listRow(
       row,

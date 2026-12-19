@@ -1,3 +1,4 @@
+import { frameReport } from './format/frames.ts';
 import { ansi } from '../utils/ansi.ts';
 import { min as arrMin, max as arrMax } from '../utils/math.ts';
 import { truncate, formatNs, formatBytes, formatAmount } from '../utils/units.ts';
@@ -66,7 +67,13 @@ export function renderReport(
     );
 
   print('');
-  print(`${'benchmark'.padEnd(k_legend - 1)} avg (min … max) p75 / p99    (min … top 1%)`);
+  if (
+    collections.some((c) =>
+      c.trials.some((t) => t.bench.runs.some((r) => r.stats && !r.stats.frames))
+    )
+  ) {
+    print(`${'benchmark'.padEnd(k_legend - 1)} avg (min … max) p75 / p99    (min … top 1%)`);
+  }
   print('-'.repeat(15 + k_legend) + ' ' + '-'.repeat(31));
 
   let first = true;
@@ -114,6 +121,14 @@ export function renderReport(
           continue;
         }
 
+        if (r.stats?.frames) {
+          print(_h(r.name));
+          const warning = samplingWarning(r.stats);
+          if (warning) print('⚠ ' + warning.message);
+          for (const line of frameReport(r.stats.frames, 72)) print('  ' + line);
+          prev_run_gap = true;
+          continue;
+        }
         const compact = trial.compact;
         const unit = r.stats!.kind === 'gpu' ? '/pass' : '/iter';
         const optimized_out = isLikelyOptimizedOut(r.stats!, trial.gcMode, ctx.noop);

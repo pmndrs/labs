@@ -26,6 +26,7 @@ import {
 import { formatBytes, formatNs } from '../utils/units.ts';
 import type { TerminalFrame, TerminalViewState } from './screen.ts';
 import { TerminalCanvas, textWidth, wrapText } from './terminal.ts';
+import { frameReport } from '../bench/format/frames.ts';
 import { clockBadge, runtimeLabel } from './utils.ts';
 
 type RunEntry = {
@@ -55,7 +56,10 @@ export function runStatus(
     | 'nondeterministic'
     | 'unsettled'
     | 'timing-shift'
+    | 'cpu-clock'
     | 'gpu-clock'
+    | 'gpu-timing'
+    | 'cadence'
     | 'invalid-timing'
     | 'clock-resolution'
     | 'mixed-tiers'
@@ -249,7 +253,7 @@ function details(entry: RunEntry | undefined, width: number, state: TerminalView
     return canvas.lines(colors);
   }
   const stats = entry.run.error === undefined ? entry.run.stats : undefined;
-  const badge = clockBadge(stats?.kind === 'gpu');
+  const badge = clockBadge(stats?.kind === 'gpu', !!stats?.frames);
   const title = `${entry.symbol} ${badge.text} ${entry.name}`;
   const tiers = samplingTiers(stats?.optimization);
   const tier = tiers.length > 1 ? 'Mixed tiers' : tiers[0];
@@ -279,6 +283,12 @@ function details(entry: RunEntry | undefined, width: number, state: TerminalView
   }
   if (!stats) return canvas.lines(colors);
   y++;
+  if (stats.frames) {
+    for (const row of frameReport(stats.frames, width)) {
+      for (const line of wrapText(row, width)) canvas.put(y++, 0, line, CYAN);
+    }
+    return canvas.lines(colors);
+  }
   const range = (
     value: { min: number; max: number } | undefined,
     format: (value: number) => string
@@ -509,7 +519,10 @@ export function renderRunView(
       const bench = benches[row.index];
       const active = selected === row.index;
       if (active) canvas.fill(y, '\x1b[48;5;236m' + WHITE);
-      const badge = clockBadge(bench.run.error === undefined && bench.run.stats?.kind === 'gpu');
+      const badge = clockBadge(
+        bench.run.error === undefined && bench.run.stats?.kind === 'gpu',
+        !!bench.run.stats?.frames
+      );
       listRow(y, `${active ? '›' : ' '} ${bench.symbol} ${badge.text} ${row.text}`, bench);
       canvas.put(y, 3, bench.symbol, bench.color, 1);
       canvas.put(y, 5, badge.text, badge.style, 5);

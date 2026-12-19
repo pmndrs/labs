@@ -2,9 +2,10 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync
 import { basename, dirname, join, posix, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { resolve as resolveModule } from 'import-meta-resolve';
+import { pairFrameProbes } from '../calibration.ts';
 import { compare } from '../compare.ts';
 import type { Inspection } from '../bench/types.ts';
-import type { LabsConfig } from '../config.ts';
+import { fullBlockCount, type LabsConfig } from '../config.ts';
 import { RuntimeLaunchError } from '../runtime-error.ts';
 import { collectDiagnostics, emptyDiagnostics, printReportBox, printRunSummary } from '../report.ts';
 import {
@@ -442,7 +443,13 @@ export async function runCLI(args: string[]) {
   if (blocksFlag !== undefined && (!Number.isInteger(Number(blocksFlag)) || Number(blocksFlag) < 2)) {
     error(`Invalid --blocks value "${blocksFlag}" — expected an integer ≥ 2`);
   }
-  const blocks = blocksFlag !== undefined ? Number(blocksFlag) : (config.blocks ?? 8);
+  const quick = benchArgs.includes('--quick');
+  if (quick && blocksFlag !== undefined) error('Choose --quick or --blocks');
+  const blocks = quick
+    ? 1
+    : blocksFlag !== undefined
+      ? Number(blocksFlag)
+      : fullBlockCount(config.blocks ?? 8);
   const runtime = flagValue(benchArgs, '--runtime') ?? config.runtime ?? 'node';
   if (
     runtime !== 'node' &&
@@ -476,6 +483,8 @@ export async function runCLI(args: string[]) {
 
   const description = flagValue(benchArgs, '-m') ?? flagValue(benchArgs, '--message');
   const setAsBaseline = benchArgs.includes('--baseline') || benchArgs.includes('-b');
+  if (quick && setAsBaseline)
+    error('A quick run cannot be a baseline. Drop --quick to record a full run.');
   const shouldCompare = benchArgs.includes('--compare') || benchArgs.includes('-c');
 
   // `--against <rev|dir>` runs the candidate and the reference tree
@@ -537,6 +546,8 @@ export async function runCLI(args: string[]) {
   const suppliedName = flagValue(benchArgs, '-n') ?? flagValue(benchArgs, '--name');
   const saveName = suppliedName ?? defaultName();
 
+  if (quick && shouldSave && getBaseline(labsDir) === saveName)
+    error('A quick run cannot overwrite the baseline. Choose another name.');
   const forceOverwrite = benchArgs.includes('--force') || benchArgs.includes('-f');
   if (shouldSave && !forceOverwrite && resultExists(labsDir, saveName)) {
     if (!interactive)
@@ -619,6 +630,8 @@ export async function runCLI(args: string[]) {
         cwd: s.cwd,
         env: {
           ...workerEnv(file, benchTune, tagEnv, resultFile),
+          ...(quick ? { LABS_QUICK: '1' } : {}),
+          ...(reference ? { LABS_INTERLEAVED: '1' } : {}),
           ...(inspecting
             ? {
                 LABS_INSPECT: '1',
@@ -656,9 +669,15 @@ export async function runCLI(args: string[]) {
     } finally {
       for (const config of bunConfigs) rmSync(config, { force: true });
     }
-    for (const { side: s, entry, file, resultFile } of ran) {
-      const saved = s.collected.collect(file, resultFile);
-      if (!view) continue;
+    const collected = ran.map(({ side, entry, file, resultFile }) => ({
+      side,
+      entry,
+      saved: side.collected.collect(file, resultFile),
+    }));
+    if (collected[0]?.saved && collected[1]?.saved)
+      pairFrameProbes(collected[0].saved, collected[1].saved);
+    if (!view) continue;
+    for (const { side: s, entry, saved } of collected) {
       if (!saved) {
         finishFile(progress, entry, Date.now(), { error: crash ?? 'no result' });
         continue;
@@ -722,6 +741,7 @@ export async function runCLI(args: string[]) {
     if (json) return;
     const { files, hardware, envData, diagnostics, noop } = s.collected;
     const input = {
+      files,
       envData,
       ...(partnerOf(s) ? { paired: partnerOf(s)!.collected.envData } : {}),
       cpu: hardware.cpu,
@@ -793,7 +813,7 @@ export async function runCLI(args: string[]) {
   }
 
   saveResult(labsDir, result);
-  const isFirstSave = !getBaseline(labsDir);
+  const isFirstSave = !quick && !getBaseline(labsDir);
   let markedBaseline = false;
   const checksFailed = candidate.collected.failed || crashes.length > 0;
 

@@ -1,7 +1,7 @@
 import { arch, cpus, platform } from 'node:os';
 import type { Browser, Page } from 'playwright-core';
-import type { BlockJob, BlockResult, browserHarness } from './browser.ts';
-import type { BlockPlan, MeasureOptions, Trial } from './bench/types.ts';
+import type { BlockResult, browserHarness } from './browser.ts';
+import type { BlockJob, BlockPlan, MeasureOptions, Trial } from './bench/types.ts';
 import type { LabsConfig } from './config.ts';
 import { chromeGcStats, type ChromeGcWindow } from './bench/lib/chrome-gc.ts';
 import { median } from './stats.ts';
@@ -116,8 +116,8 @@ export async function runBrowser(options: {
       await page.exposeFunction('__labsExecute', async (jobs: BlockJob[]) => {
         indices = jobs.map((job) => job.index);
         const results = await options.execute(jobs, (index, only, plans) => {
-          const observe =
-            options.tune.sample_gc !== false && jobs.find((job) => job.index === index)!.gc;
+          const job = jobs.find((job) => job.index === index)!;
+          const observe = options.tune.sample_gc !== false && job.gc;
           const execute = (env?: NodeJS.ProcessEnv) =>
             withPage(
               async (child) => {
@@ -171,6 +171,7 @@ export async function runBrowser(options: {
                     await finish();
                   }
                 } else measured = await measure();
+                if (job.frames) return measured;
                 let recorded = blocks.get(index);
                 if (!recorded) blocks.set(index, (recorded = []));
                 // The cases of a block arrive one at a time and are joined for the replay.
