@@ -106,13 +106,13 @@ bench --against ../wt-a --candidate ../wt-b
 <details>
 <summary>How to read the results</summary>
 
-- **baseline** and **candidate** show the median block times. **change** shows the estimated percentage used for the verdict. Negative means faster, positive means slower.
-- **▲ faster** and **▼ slower** require a statistically significant change of at least 5% by default. **■ neutral** means no clear change was found. **? inconclusive** means the run could have missed a change of that size.
-- **p**: Smaller values give stronger evidence of a timing difference. The default cutoff is 0.05. This does not measure the size of the change.
-- **Histograms**: Baseline is cyan and candidate is magenta, both on the same time scale. Further left means faster. A wider shape means more variation.
-- **p99, gc/iter, heap**: Tail timing, observed GC time per iteration, and estimated bytes allocated per iteration. The shaded row shows descriptive percentage changes, not statistical verdicts.
-- **consistency**: Each dot is a fresh process's median time, with baseline above candidate. Larger dots show overlapping runs. Tight clusters mean the runs agree.
-- **spread**: The dot shows the estimated change and the line shows its confidence interval. Left of zero means faster, right means slower. A wider interval means more uncertainty. The shaded band marks changes below the configured minimum.
+- **baseline p50** and **candidate p50** show the median time across fresh runs. **est. change** compares every candidate run with every baseline run. Negative means faster, positive means slower.
+- **faster** and **slower** require a statistically significant change of at least 5% by default. **neutral** means no clear change was found. **inconclusive** means the run could have missed a change of that size.
+- **sample times** shows both distributions on the same scale. Cyan is the baseline and magenta is the candidate. Further left means faster.
+- **p99** shows the 99th percentile time. **gc/iter** and **gc max** show GC time per iteration and the longest observed collection. **heap/iter** estimates bytes allocated per iteration.
+- **consistency** plots the median for each fresh run, with baseline above candidate. Larger dots show overlapping runs.
+- **95% CI** shows the uncertainty around the estimated change. The dot marks the estimate. Left of zero means faster, right means slower.
+- **p** measures the evidence for a timing difference. Smaller values give stronger evidence. The default cutoff is 0.05.
 
 </details>
 

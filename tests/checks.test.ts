@@ -359,7 +359,7 @@ describe('comparing outputs', () => {
     for (let selected = 1; selected < result.benches.length; selected++) {
       const text = view(selected);
       expect(text).not.toContain('consistency');
-      expect(text).not.toContain('spread ✦');
+      expect(text).not.toContain('95% CI');
       expect(text).not.toContain('p <');
       expect(text).toContain(`${selected + 1}/6`);
     }
@@ -439,7 +439,7 @@ describe('comparing memory', () => {
     const screen = view(result);
     expect(screen.match(/timings shifted during sampling/g)).toHaveLength(1);
     expect(screen).toMatch(
-      /■ unit.*\n +⚠ both runs ✦ timings shifted during sampling *\n *\n +median/
+      /unit *\n +⚠ both runs ✦ timings shifted during sampling *\n *\n +sample times/
     );
     expect(screen).toContain('gc/iter');
     expect(screen).toContain('0 ns');
@@ -515,12 +515,19 @@ describe('comparing memory', () => {
     expect(captureReport(result).join('\n')).toContain('max 1.00 µs');
     for (const columns of [80, 100]) {
       const screen = view(result, columns);
+      expect(screen).toMatch(/━+ *\n +unit/);
+      expect(screen).toMatch(/candidate .*\n +─+ *\n +consistency/);
       expect(screen).toContain('gc max');
-      expect(screen).toContain('0.10%');
-      expect(screen).toContain('1 gc / 50 iter');
-      expect(screen).toContain('1.00 µs');
+      expect(screen).toMatch(/baseline .*10.00 ns +1.00 µs/);
+      expect(screen).toMatch(/candidate .*5.00 ns +1.00 µs/);
+      expect(screen).not.toMatch(/0.10%|gc \/|major|GC details/);
       expect(screen).not.toContain('baseline GC:');
     }
+    const narrow = view(result, 40);
+    expect(narrow).toMatch(/unit +0\.0% +neutral/);
+    expect(narrow).toMatch(/sample times +p50/);
+    expect(narrow).toContain('gc max');
+    expect(narrow).toContain('95% CI');
   });
 
   it('omits a metric either run did not record', () => {
