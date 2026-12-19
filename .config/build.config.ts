@@ -20,11 +20,13 @@ export default defineConfig([
       };
     },
     tsconfig: './tsconfig.build.json',
+    // TypeScript only reads library references before the first declaration.
+    banner: { dts: '/// <reference lib="dom" />' },
     dts: {
       generator: 'tsgo',
     },
     clean: true,
-    copy: ['src/bench/inspect-scripts.cjs'],
+    copy: ['src/bench/inspect-scripts.cjs', 'src/ts5.d.ts'],
     deps: {
       alwaysBundle: ['fast-string-width', 'fast-string-truncated-width'],
       neverBundle: ['bun:jsc'],

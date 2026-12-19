@@ -57,7 +57,7 @@ export async function runCompareCommand(ctx: CLIContext, args: string[]): Promis
 
   // Replaying needs no baseline pointer: the stored pair may come from a
   // `--against` run, which never sets one.
-  if (names.length > 2) error('bench compare takes at most two result names');
+  if (names.length > 2) error('labs compare takes at most two result names');
   const lastRequested = args.includes('--last') || args.includes('-l');
   if (lastRequested) {
     const last = getLastComparison(ctx.labsDir);

@@ -388,9 +388,9 @@ export async function runCLI(args: string[]) {
     return;
   }
 
-  // `bench` and `bench run` are the same command. Every run saves unless
+  // `labs` and `labs run` are the same command. Every run saves unless
   // asked not to.
-  // `bench inspect` is a run of one block per bench that reports what the
+  // `labs inspect` is a run of one block per bench that reports what the
   // engine did with each workload instead of how long it took.
   const inspecting = subcmd === 'inspect';
   const benchArgs = subcmd === 'run' || inspecting ? args.slice(1) : args;
@@ -426,7 +426,7 @@ export async function runCLI(args: string[]) {
     error(`Invalid runtime "${runtime}". Expected node, chrome, bun, firefox, or webkit`);
   }
   if (inspecting && runtime !== 'node')
-    error('bench inspect reads V8 logs and only supports the node runtime');
+    error('labs inspect reads V8 logs and only supports the node runtime');
   if (runtime !== 'node' && config.counters) {
     error('Hardware counters are only supported with the node runtime');
   }

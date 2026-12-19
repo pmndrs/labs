@@ -12,9 +12,17 @@
   },
   "exports": {
     ".": {
+      "types@<6": "./dist/ts5.d.ts",
       "types": "./dist/index.d.ts",
       "import": "./dist/index.mjs",
       "require": "./dist/index.cjs"
+    }
+  },
+  "typesVersions": {
+    "<6": {
+      "dist/index.d.ts": [
+        "dist/ts5.d.ts"
+      ]
     }
   },
   "files": [

@@ -22,7 +22,7 @@ export async function runBaselineCommand(ctx: CLIContext, name?: string): Promis
     return;
   }
 
-  if (!isInteractiveTerminal()) error('No result given. Run: bench baseline <name>');
+  if (!isInteractiveTerminal()) error('No result given. Run labs baseline <name>');
   const current = getBaseline(ctx.labsDir);
   const chosen = await select({
     message: 'Select a baseline',
