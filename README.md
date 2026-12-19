@@ -101,18 +101,20 @@ bench --against main
 bench --against ../wt-a --candidate ../wt-b
 ```
 
+Labs checks every case selected on either side. A speed verdict requires one match per side by path under `benchDir`, group and expanded name. Arguments and measurement settings must agree.
+
 <img src="docs/images/compare.png" width="760" alt="Labs comparison showing a 51.7% drop in time per pose copy, with both timing distributions and a 95% confidence interval" />
 
 <details>
 <summary>How to read the results</summary>
 
 - **baseline p50** and **candidate p50** show the median time across fresh runs. **change** compares every candidate run with every baseline run. Negative means faster, positive means slower.
-- **faster** and **slower** require a statistically significant change of at least 5% by default. **neutral** means no clear change was found. **inconclusive** means the run could have missed a change of that size.
+- **faster** and **slower** require a statistically significant change of at least 5% by default. **neutral** means the data support no meaningful change. **inconclusive** means there’s too much uncertainty to decide.
 - **sample times** shows both distributions on the same scale. Cyan is the baseline and magenta is the candidate. Further left means faster.
 - **p99** shows the 99th percentile time. **gc/iter** and **gc max** show GC time per iteration and the longest observed collection. **heap/iter** estimates bytes allocated per iteration.
 - **consistency** plots the median for each fresh run, with baseline above candidate. Larger dots show overlapping runs.
 - **95% CI** shows the uncertainty around the estimated change. The dot marks the estimate. Left of zero means faster, right means slower.
-- **p** measures the evidence for a timing difference. Smaller values give stronger evidence. The default cutoff is 0.05.
+- **p** tests for a difference. For small frame changes, **equivalence p** tests whether the change falls within the threshold. Smaller values give stronger evidence. The default cutoff is 0.05.
 
 </details>
 
@@ -213,7 +215,7 @@ Results show FPS, frame time percentiles, long frames, and stutter. The graph ov
 - **Uncapped** runs steps back to back in any runtime with `.hz('uncapped')`. Use `.stepHz(120)` to change the simulation clock and frame budget from 60 Hz.
 - **Timing** defaults to `.warmup(60).frames(180)`. `time` and `delta` advance in fixed steps. A stall stretches the measured interval. Every action still runs once.
 - **Inputs** are prepared before timing with `.input((frame, random) => …)`. Frames start at zero and include warm-up. `.seed(1)` controls input and setup randomness. `bench.frames<number>` types both the input callback’s return value and the step’s `input`.
-- **Comparison** defaults to `.metric('stutter')` for time lost to long gaps or `.metric('work')` for median step time when uncapped. Choose `interval` for average frame time or `gpu` for median GPU time.
+- **Comparison** defaults to `.metric('stutter')` for time lost to long frames or `.metric('work')` for median CPU time when uncapped. Choose `interval` for average frame time or `gpu` for median GPU time.
 - **In compare**, use ↑↓ to select a benchmark and ←→ to cycle through its verdicts. Each metric is tested separately. JSON and CI use the configured metric.
 - **Simulation** benchmarks yield a synchronous step. Each step can return `drawCalls` and `memoryBytes`.
 - **WebGPU** uses `await gpu` in setup and the same passes as `bench.gpu`. Pass callbacks receive the frame as their second argument. Use `render(frame)` for a fresh canvas view.
@@ -222,6 +224,7 @@ Results show FPS, frame time percentiles, long frames, and stutter. The graph ov
 
 ## Guarantees
 
+- Labs measures CPU work with the runtime clock and GPU passes with timestamp queries.
 - Labs warms up microbenchmarks until typical timings settle. If time runs out first, Labs continues with a warning.
 - Labs replays each action once at a fixed time step. Comparisons require matching arguments, settings, input order and render sizes.
 - Labs checks warmed calls against clock resolution, batches fast calls by default and warns when samples are too short.
@@ -235,7 +238,7 @@ Results show FPS, frame time percentiles, long frames, and stutter. The graph ov
 Labs defaults to eight fresh processes per version, a significance cutoff of `p ≤ 0.05`, and a minimum change of 5%.
 
 - **Microbenchmarks** use a two-sided Mann–Whitney U test on process medians. The Hodges–Lehmann estimator gives the relative change.
-- **Frames** use a two-sided permutation test on the difference in means across replays. `--against` runs matching cases back to back in random order. For stutter, Labs measures change relative to one frame period.
+- **Frames** use permutation tests on replay means. `--against` pairs replays in random order. A neutral verdict requires evidence that the change is within the threshold. For stutter, the threshold is a fraction of one frame period.
 
 [Full statistical method](docs/statistical-model.md)
 
@@ -332,13 +335,15 @@ pnpm --silent bench --json > run.json
 pnpm --silent bench compare before after --json --fail-on-slower > comparison.json
 ```
 
-| Exit code | Default comparison                        | With slowdown checks in CI                                                 |
-| --------- | ----------------------------------------- | -------------------------------------------------------------------------- |
-| 0         | Comparison completed successfully.        | All checks passed.                                                         |
-| 1         | A benchmark failed or its output changed. | A failure, changed output, or slowdown.                                    |
-| 2         | —                                         | A comparison was skipped or inconclusive, or CPU calibration was unstable. |
+Live and saved comparisons share one `outcome` across the terminal, JSON and CI. Precedence runs from `failed` to `slower`, `incomplete` and `passed`. A failure on either side always counts.
 
-If both 1 and 2 apply, Labs returns 1.
+| Exit code | Default comparison                        | With slowdown checks in CI              |
+| --------- | ----------------------------------------- | --------------------------------------- |
+| 0         | No benchmark failed or changed output.    | All comparisons passed.                 |
+| 1         | A benchmark failed or its output changed. | A failure, changed output, or slowdown. |
+| 2         | —                                         | The comparison was incomplete.          |
+
+A complete comparison requires two compatible runs, stable CPU calibration and a conclusive verdict for every selected case. Missing or skipped cases make it incomplete. Exit 1 takes precedence.
 
 ### Benchmarks
 
@@ -402,7 +407,7 @@ Use `.dense_range('size', 8, 32, 8)` for evenly spaced sizes (8, 16, 24, 32). La
 
 </details>
 
-For output snapshots, see [Test correctness](#test-correctness). For GPU passes and self-timed work, see the [GPU example](examples/gpu).
+For output snapshots, see [Test correctness](#test-correctness). For WebGPU passes, see the [GPU example](examples/gpu).
 
 #### Dead code elimination (DCE)
 

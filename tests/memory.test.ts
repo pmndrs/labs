@@ -176,20 +176,16 @@ describe('memory diagnostics', () => {
     expect(phase).toBe('idle');
   });
 
-  it('keeps heap diagnostics and their work outside manual timing', async () => {
+  it('excludes heap diagnostics from async samples and the time budget', async () => {
     let clock = 0;
     let bytes = 0;
     const stats = await measure(
-      function* () {
-        yield {
-          budget: 'manual',
-          manual: async () => {
-            bytes += 16;
-            return 2;
-          },
-        };
+      async () => {
+        bytes += 16;
+        clock += 2;
       },
       {
+        batch: false,
         now: () => clock,
         gc: false,
         heap: () => {

@@ -87,6 +87,48 @@ describe('CLI options', () => {
     ]);
   });
 
+  it(
+    'keeps equal filenames in different directories distinct in saved comparisons',
+    { timeout: 30_000 },
+    () => {
+      cwd = mkdtempSync(join(tmpdir(), 'labs-paths-'));
+      writeFileSync(join(cwd, 'package.json'), '{"type":"module"}');
+      writeFileSync(
+        join(cwd, 'labs.config.ts'),
+        `import { defineConfig } from ${JSON.stringify(new URL('../src/index.ts', import.meta.url).href)};
+      export default defineConfig({benchDir:'benches', blocks:2, gc:false, heap:false})`
+      );
+      const command = (...args: string[]) =>
+        spawnSync(process.execPath, cli(...args), { cwd, encoding: 'utf8' });
+      for (const folder of ['alpha', 'beta']) {
+        const dir = join(cwd, 'benches', folder);
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(
+          join(dir, 'scene.bench.ts'),
+          `import {bench} from '@pmndrs/labs'
+        bench.frames('draw', function*(){yield ()=>{}}).hz('uncapped').frames(3).warmup(0)`
+        );
+        const saved = command(folder, '-n', folder, '--json');
+        expect(saved.status, saved.stderr).toBe(0);
+        expect(JSON.parse(saved.stdout).benches[0].file).toBe(folder + '/scene.bench.ts');
+      }
+      const output = command('compare', 'alpha', 'beta', '--fail-on-slower', '--json');
+      expect(output.status, output.stderr).toBe(2);
+      expect(JSON.parse(output.stdout)).toMatchObject({
+        outcome: 'incomplete',
+        benches: [
+          { file: 'alpha/scene.bench.ts', verdict: 'missing' },
+          { file: 'beta/scene.bench.ts', verdict: 'missing' },
+        ],
+      });
+      const terminal = command('compare', '--last');
+      expect(terminal.status).toBe(0);
+      expect(terminal.stdout).toContain('alpha/scene.bench.ts');
+      expect(terminal.stdout).toContain('beta/scene.bench.ts');
+      expect(terminal.stdout).toContain('matched: 0');
+    }
+  );
+
   it('runs only the benches a name filter selects', () => {
     const output = run('--no-save', '--json', '-F', 'GAM');
     expect(output.status, output.stderr).toBe(0);
@@ -120,6 +162,49 @@ describe('CLI options', () => {
     expect(saved.context.version).toBe(process.versions.node);
   });
 
+  it('applies the same strict policy when a requested comparison has no baseline or no cases', () => {
+    const empty = run(
+      '--compare',
+      '--no-save',
+      '--json',
+      '--fail-on-slower',
+      'alpha',
+      '-F',
+      'absent'
+    );
+    expect(empty.status, empty.stderr).toBe(2);
+    expect(JSON.parse(empty.stdout).comparison.outcome).toBe('incomplete');
+    const missing = spawnSync(
+      process.execPath,
+      cli('alpha', '--compare', '--no-save', '--json', '--fail-on-slower'),
+      { cwd, encoding: 'utf8' }
+    );
+    expect(missing.status, missing.stderr).toBe(2);
+    expect(JSON.parse(missing.stdout).comparison).toMatchObject({
+      outcome: 'incomplete',
+      failures: ['No baseline set'],
+    });
+    const saved = spawnSync(process.execPath, cli('alpha', '--quick', '-n', 'preview', '--json'), {
+      cwd,
+      encoding: 'utf8',
+    });
+    expect(saved.status, saved.stderr).toBe(0);
+    const replay = spawnSync(
+      process.execPath,
+      cli('compare', 'preview', '--json', '--fail-on-slower'),
+      {
+        cwd,
+        encoding: 'utf8',
+      }
+    );
+    expect(replay.status, replay.stderr).toBe(2);
+    expect(JSON.parse(replay.stdout)).toMatchObject({
+      outcome: 'incomplete',
+      candidate: 'preview',
+      failures: ['No baseline set'],
+    });
+  });
+
   it('compares two saved results by name', () => {
     expect(run('-n', 'one', 'alpha').status).toBe(0);
     expect(
@@ -131,6 +216,19 @@ describe('CLI options', () => {
     });
     expect(output.status, output.stderr).toBe(0);
     expect(JSON.parse(output.stdout).benches).toHaveLength(1);
+    const self = spawnSync(
+      process.execPath,
+      cli('compare', 'one', 'one', '--json', '--fail-on-slower'),
+      {
+        cwd,
+        encoding: 'utf8',
+      }
+    );
+    expect(self.status, self.stderr).toBe(2);
+    expect(JSON.parse(self.stdout)).toMatchObject({
+      outcome: 'incomplete',
+      failures: ['Saved result is the baseline'],
+    });
     const extra = spawnSync(process.execPath, cli('compare', 'one', 'two', 'three'), {
       cwd,
       encoding: 'utf8',

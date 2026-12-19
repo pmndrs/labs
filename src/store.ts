@@ -21,6 +21,7 @@ export interface HardwareInfo {
 
 export interface SavedStats {
   kind: Stats['kind'];
+  argsDigest?: Stats['argsDigest'];
   frames?: Stats['frames'];
   samples: number[];
   counters?: any;
@@ -137,6 +138,7 @@ export interface FreqSample {
 
 export interface SavedResult {
   name: string;
+  crashes?: Array<{ file: string; error: string }>;
   description?: string;
   timestamp: string;
   git?: GitInfo;
@@ -358,6 +360,7 @@ function normalizeTrial(
 export function trimStats(stats: Stats): SavedStats {
   return {
     kind: stats.kind,
+    ...(stats.argsDigest !== undefined ? { argsDigest: stats.argsDigest } : {}),
     ...(stats.frames ? { frames: stats.frames } : {}),
     samples: stats.samples,
     ...(stats.counters ? { counters: stats.counters } : {}),

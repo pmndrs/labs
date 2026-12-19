@@ -2,7 +2,7 @@ import { observedGcCost } from '../bench/format/gc.ts';
 import { summarizeFrames } from '../frame-summary.ts';
 import { steadyState } from '../bench/diagnostics.ts';
 import type { GcStats, Inspection } from '../bench/types.ts';
-import { type CompareResult, compareFailed } from '../compare.ts';
+import type { CompareResult } from '../compare.ts';
 import type { LabsConfig } from '../config.ts';
 import type { SavedResult } from '../store.ts';
 import { cpuCalibration } from '../calibration.ts';
@@ -119,8 +119,9 @@ export function inspectJson(
 }
 
 /** The same estimates and verdicts used by the terminal and CI. */
-export function compareJson(result: CompareResult, _config: LabsConfig) {
+export function compareJson(result: CompareResult) {
   return {
+    outcome: result.outcome,
     baseline: result.baselineName,
     candidate: result.candidateName,
     failures: result.environmentFailures,
@@ -128,7 +129,14 @@ export function compareJson(result: CompareResult, _config: LabsConfig) {
     benches: result.benches.map((bench) => {
       const key = { file: bench.key.file, group: bench.key.group, name: bench.key.name };
       if (bench.kind === 'frames') {
-        const { baseline, candidate, key: _, kind: __, ...comparison } = bench;
+        const {
+          baseline,
+          candidate,
+          key: _key,
+          kind: _kind,
+          replayWarnings: _replayWarnings,
+          ...comparison
+        } = bench;
         return {
           ...key,
           ...comparison,
@@ -156,26 +164,4 @@ export function compareJson(result: CompareResult, _config: LabsConfig) {
       return { ...key, verdict: 'missing', reason: `only in ${bench.presentIn}` };
     }),
   };
-}
-
-/**
- * Exit code for a comparison. Failed checks and changed output always fail. With
- * `failOnSlower`, a slower bench fails too, and a comparison that could have missed a
- * change exits 2 for a skipped or inconclusive comparison or unstable calibration.
- */
-export function comparisonExitCode(
-  result: CompareResult,
-  config: LabsConfig,
-  candidate: SavedResult,
-  failOnSlower: boolean
-): 0 | 1 | 2 {
-  if (compareFailed(result)) return 1;
-  if (!failOnSlower) return 0;
-  const benches = compareJson(result, config).benches;
-  if (benches.some((bench) => bench.verdict === 'slower')) return 1;
-  const undecided = benches.some((b) => b.verdict === 'inconclusive' || b.verdict === 'skipped');
-  const unstableReplay = result.benches.some((b) => b.kind === 'frames' && !b.calibration.stable);
-  const files = cpuCalibration(candidate.environment?.freqs ?? [], candidate.environment?.paired);
-  if (undecided || unstableReplay || !files.stable) return 2;
-  return 0;
 }

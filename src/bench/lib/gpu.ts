@@ -78,18 +78,18 @@ export function freshShader(code: string): string {
 
 /**
  * Times passes on the GPU. `encode` records one pass between the given
- * timestamp writes. The returned function submits passes and resolves to a
+ * timestamp writes. The sampler submits passes and resolves to a
  * pass's GPU time in nanoseconds. Four stay in flight, since the GPU clock
  * climbs only under continuous load and falls as soon as the queue runs dry,
  * so each call tops the queue up and returns the oldest pass's time. The
  * function keeps submission in the call path prepared before sampling.
  */
-export type TimedPass = (() => Promise<number>) & {
-  calls: number;
+export interface TimedPass {
+  sample: () => Promise<number>;
   encodes: number;
   /** Waits for the passes still in flight and frees the timing resources. */
   finish(): Promise<void>;
-};
+}
 
 type Encode<T = void> = (encoder: GPUCommandEncoder, timestamps: GPUComputePassTimestampWrites) => T;
 
@@ -134,7 +134,7 @@ function elapsedNs(stamps: BigUint64Array, index = 0) {
   return Number(stamps[2 * index + 1] - stamps[2 * index]);
 }
 
-export function timedPass(device: GPUDevice, encode: Encode): TimedPass {
+function timedPass(device: GPUDevice, encode: Encode): TimedPass {
   const slots = Array.from({ length: 4 }, () => timestampBuffer(device, 1));
   let next = 0;
   const enqueue = () => {
@@ -144,26 +144,22 @@ export function timedPass(device: GPUDevice, encode: Encode): TimedPass {
     return slot.read(elapsedNs);
   };
   const inflight: Array<Promise<number>> = [];
-  const pass: TimedPass = Object.assign(
-    async () => {
-      pass.calls++;
+  const pass: TimedPass = {
+    encodes: 0,
+    async sample() {
       while (inflight.length < slots.length) inflight.push(enqueue());
       const time = await inflight.shift()!;
       inflight.push(enqueue());
       return time;
     },
-    {
-      calls: 0,
-      encodes: 0,
-      async finish() {
-        try {
-          await Promise.all(inflight.splice(0));
-        } finally {
-          for (const slot of slots) slot.dispose();
-        }
-      },
-    }
-  );
+    async finish() {
+      try {
+        await Promise.all(inflight.splice(0));
+      } finally {
+        for (const slot of slots) slot.dispose();
+      }
+    },
+  };
   return pass;
 }
 
@@ -318,7 +314,7 @@ export async function probeGpuRate(device: GPUDevice): Promise<number> {
     },
   });
   const times: number[] = [];
-  for (let i = 0; i < 64; i++) times.push(await pass());
+  for (let i = 0; i < 64; i++) times.push(await pass.sample());
   const settled = times.slice(32).sort((a, b) => a - b);
   await pass.finish();
   buffer.destroy();

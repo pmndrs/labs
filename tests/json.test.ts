@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { compareJson, comparisonExitCode, runJson } from '../src/cli/json.ts';
-import { compare } from '../src/compare.ts';
+import { compareJson, runJson } from '../src/cli/json.ts';
+import { compare, comparisonExitCode } from '../src/compare.ts';
 import { defineConfig } from '../src/config.ts';
 import type { FreqSample, SavedResult } from '../src/store.ts';
 
@@ -226,18 +226,40 @@ describe('agent output', () => {
     candidate.files[0].benchmarks[0].runs[0].stats!.plan = plan;
     const baselineStats = baseline.files[0].benchmarks[0].runs[0].stats!;
     const compareRuns = () => compare(baseline, candidate, config);
-    expect(compareJson(compareRuns(), config).benches[0].verdict).toBe('slower');
+    expect(compareJson(compareRuns()).benches[0].verdict).toBe('slower');
     baselineStats.plan = plan;
-    expect(comparisonExitCode(compareRuns(), config, candidate, true)).toBe(1);
+    expect(comparisonExitCode(compareRuns(), true)).toBe(1);
 
     baselineStats.plan = { ...plan, batch: false, batch_samples: 0 };
     const mixed = compareRuns();
-    expect(compareJson(mixed, config).benches[0]).toMatchObject({
+    expect(compareJson(mixed).benches[0]).toMatchObject({
       verdict: 'skipped',
       reason: expect.stringContaining('unbatched to batched'),
     });
-    expect(comparisonExitCode(mixed, config, candidate, true)).toBe(2);
+    expect(comparisonExitCode(mixed, true)).toBe(2);
   });
+
+  it.each(['yield', 'gpu'] as const)(
+    'skips older %s results with an unknown timing source',
+    (kind) => {
+      const baseline = result('old', steady);
+      const candidate = result(
+        'new',
+        steady.map((m) => m / 10)
+      );
+      const before = baseline.files[0].benchmarks[0].runs[0].stats!;
+      const after = candidate.files[0].benchmarks[0].runs[0].stats!;
+      before.kind = after.kind = kind;
+      before.plan = { batch: false, batch_samples: 0, batch_unroll: 4, samples: 20 };
+      after.plan = { ...before.plan, clock: kind === 'gpu' ? 'gpu' : 'cpu' };
+      const comparison = compare(baseline, candidate, config);
+      expect(comparison).toMatchObject({
+        outcome: 'incomplete',
+        benches: [{ kind: 'skipped', reason: expect.stringContaining('timing source') }],
+      });
+      expect(comparisonExitCode(comparison, true)).toBe(2);
+    }
+  );
 
   it('rejects a change of clock but compares two GPU runs', () => {
     const baseline = result('a', steady);
@@ -248,20 +270,22 @@ describe('agent output', () => {
     const before = baseline.files[0].benchmarks[0].runs[0].stats!;
     const after = candidate.files[0].benchmarks[0].runs[0].stats!;
     after.kind = 'gpu';
+    after.plan = { clock: 'gpu', batch: false, batch_samples: 0, batch_unroll: 4, samples: 20 };
     after.blocks!.freqs.fill(1);
     for (const [a, b] of [
       [baseline, candidate],
       [candidate, baseline],
     ]) {
       const mixed = compare(a, b, config);
-      expect(compareJson(mixed, config).benches[0]).toMatchObject({
+      expect(compareJson(mixed).benches[0]).toMatchObject({
         verdict: 'skipped',
         reason: expect.stringMatching(/CPU.*GPU|GPU.*CPU/),
       });
-      expect(comparisonExitCode(mixed, config, b, true)).toBe(2);
+      expect(comparisonExitCode(mixed, true)).toBe(2);
     }
     before.kind = 'gpu';
-    expect(compareJson(compare(baseline, candidate, config), config).benches[0]).toMatchObject({
+    before.plan = after.plan;
+    expect(compareJson(compare(baseline, candidate, config)).benches[0]).toMatchObject({
       verdict: 'slower',
       warnings: [expect.stringContaining('GPU calibration changed')],
     });
@@ -282,7 +306,7 @@ describe('agent output', () => {
       [resolved, unresolved, 'candidate'],
     ] as const) {
       const comparison = compare(baseline, candidate, config);
-      const bench = compareJson(comparison, config).benches[0];
+      const bench = compareJson(comparison).benches[0];
       expect(bench).toMatchObject({
         verdict: 'skipped',
         reason: expect.stringMatching(new RegExp(side + '.*zero', 'i')),
@@ -290,7 +314,7 @@ describe('agent output', () => {
       expect(bench).not.toHaveProperty('change');
       expect(bench).not.toHaveProperty('ci');
       expect(bench).not.toHaveProperty('p');
-      expect(comparisonExitCode(comparison, config, candidate, true)).toBe(2);
+      expect(comparisonExitCode(comparison, true)).toBe(2);
     }
   });
 
@@ -316,9 +340,9 @@ describe('agent output', () => {
     );
     baseline.files[0].benchmarks[0].runs[0].stats!.samples[0] = 0;
     const comparison = compare(baseline, candidate, config);
-    const bench = compareJson(comparison, config).benches[0];
+    const bench = compareJson(comparison).benches[0];
     expect(bench).toMatchObject({ verdict: 'slower', change: expect.closeTo(0.25) });
-    expect(comparisonExitCode(comparison, config, candidate, true)).toBe(1);
+    expect(comparisonExitCode(comparison, true)).toBe(1);
   });
 
   it('reports each bench with the same judgment as the report screen', () => {
@@ -338,8 +362,9 @@ describe('agent output', () => {
 
   it('calls a neutral comparison inconclusive when it could have missed a minDelta change', () => {
     const verdict = (candidate: number[]) =>
-      compareJson(compare(result('a', steady), result('b', candidate), config), config)
-        .benches[0] as { verdict: string };
+      compareJson(compare(result('a', steady), result('b', candidate), config)).benches[0] as {
+        verdict: string;
+      };
 
     expect(verdict(steady).verdict).toBe('neutral');
     expect(verdict(scattered).verdict).toBe('inconclusive');
@@ -367,7 +392,7 @@ describe('agent output', () => {
     const warned = runJson(candidate, config, true).benches[0];
     expect(warned.problem).toBe('clock-resolution');
     expect(warned.minDetectableChange).toBe(original.minDetectableChange);
-    const compared = compareJson(compare(baseline, candidate, config), config).benches[0];
+    const compared = compareJson(compare(baseline, candidate, config)).benches[0];
     expect(compared).toMatchObject({
       verdict: 'slower',
       warnings: [expect.stringMatching(/candidate.*clock minimum.*timings shifted/)],
@@ -385,6 +410,75 @@ describe('agent output', () => {
         minDetectableChange: before.minDetectableChange,
       });
     }
+  });
+
+  it('blocks timing verdicts across runtimes without hiding correctness failures', () => {
+    const a = result('a', steady),
+      b = result('b', steady);
+    b.hardware.runtime = 'chrome';
+    const comparison = compare(a, b, config);
+    expect(compareJson(comparison)).toMatchObject({
+      outcome: 'incomplete',
+      failures: [expect.stringContaining('runtime')],
+      benches: [],
+    });
+    expect(comparisonExitCode(comparison, false)).toBe(0);
+    expect(comparisonExitCode(comparison, true)).toBe(2);
+
+    a.files[0].benchmarks[0].runs[0].stats!.snapshot = 1;
+    b.files[0].benchmarks[0].runs[0].stats!.snapshot = 2;
+    expect(compare(a, b, config)).toMatchObject({
+      outcome: 'failed',
+      benches: [{ kind: 'changed' }],
+    });
+
+    b.files[0].benchmarks[0].runs[0].error = { message: 'bad output' };
+    const failed = compare(a, b, config);
+    expect(compareJson(failed)).toMatchObject({
+      outcome: 'failed',
+      failures: [expect.stringContaining('runtime')],
+      benches: [{ verdict: 'failed', reason: expect.stringContaining('bad output') }],
+    });
+    expect(comparisonExitCode(failed, true)).toBe(1);
+    expect(comparisonExitCode(failed, false)).toBe(1);
+  });
+
+  it('skips ambiguous saved cases and different bound arguments', () => {
+    const a = result('a', steady),
+      b = result('b', steady);
+    const before = a.files[0].benchmarks[0].runs[0];
+    before.args = { size: 100 };
+    expect(compare(a, b, config).benches[0]).toMatchObject({
+      kind: 'skipped',
+      reason: expect.stringContaining('arguments'),
+    });
+    before.args = {};
+    for (const side of [a, b]) {
+      side.files.push(structuredClone(side.files[0]));
+      const comparison = compare(a, b, config);
+      expect(comparison.benches).toMatchObject([
+        { kind: 'skipped', reason: expect.stringContaining('duplicate') },
+      ]);
+      expect(comparisonExitCode(comparison, true)).toBe(2);
+      side.files.pop();
+    }
+  });
+
+  it('keeps correctness and slowdown failures ahead of incomplete evidence', () => {
+    const a = result('a', steady),
+      b = result(
+        'b',
+        steady.map((x) => x * 1.3)
+      );
+    const trial = b.files[0].benchmarks[0];
+    trial.runs.push({ name: 'new', args: {} });
+    const slower = compare(a, b, config);
+    expect(slower.outcome).toBe('slower');
+    expect(comparisonExitCode(slower, true)).toBe(1);
+    trial.runs[1].error = { message: 'failed' };
+    const failed = compare(a, b, config);
+    expect(failed.outcome).toBe('failed');
+    expect(comparisonExitCode(failed, false)).toBe(1);
   });
 
   it('judges interleaved runs by the drift between paired blocks', () => {
@@ -407,8 +501,7 @@ describe('agent output', () => {
     expect(compare(partnerOf(disturbed), disturbed, config).environmentWarnings).toContainEqual(
       expect.stringContaining('between paired blocks')
     );
-    const code = (run: SavedResult) =>
-      comparisonExitCode(compare(partnerOf(run), run, config), config, run, true);
+    const code = (run: SavedResult) => comparisonExitCode(compare(partnerOf(run), run, config), true);
     expect(code(paired)).toBe(0);
     expect(code(disturbed)).toBe(2);
   });
@@ -432,6 +525,6 @@ describe('agent output', () => {
   ])('exits $code for $name', ({ candidate, drift, flag, code }) => {
     const run = result('b', candidate, drift);
     const compared = compare(result('a', steady), run, config);
-    expect(comparisonExitCode(compared, config, run, flag)).toBe(code);
+    expect(comparisonExitCode(compared, flag)).toBe(code);
   });
 });

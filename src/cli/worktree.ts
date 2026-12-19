@@ -54,10 +54,12 @@ export interface Checkout {
  */
 function linkModules(root: string, dir: string, depDir: string): () => void {
   const links: string[] = [];
+  // A whole benchmark directory may exist in just one checkout.
+  while (!existsSync(depDir) && dirname(depDir) !== depDir) depDir = dirname(depDir);
   for (let current = realpathSync(depDir); current.startsWith(root); current = dirname(current)) {
     const modules = join(current, 'node_modules');
     const link = join(dir, relative(root, current), 'node_modules');
-    if (existsSync(modules) && !existsSync(link)) {
+    if (existsSync(modules) && existsSync(dirname(link)) && !existsSync(link)) {
       symlinkSync(modules, link, 'dir');
       links.push(link);
     }

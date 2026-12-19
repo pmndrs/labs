@@ -21,7 +21,15 @@ import { _print } from './lib/runtime.ts';
 import { replayMismatch } from './frames.ts';
 import { blockJobs, runTrialAt, type B } from './main.ts';
 import type { ProgressEvent } from '../cli/progress.ts';
-import type { BlockJob, BlockPlan, GcStats, Run, Stats, Trial } from './types.ts';
+import {
+  caseId,
+  type BlockJob,
+  type BlockPlan,
+  type GcStats,
+  type Run,
+  type Stats,
+  type Trial,
+} from './types.ts';
 import { markNodeDeopts, readNodeDeopts } from './node-deopts.ts';
 import { readNodeInspection } from './node-inspect.ts';
 import { mergeGc } from './lib/gc.ts';
@@ -364,40 +372,36 @@ interface CaseBlock {
 
 function mergeCase(parts: CaseBlock[]): Run {
   const { run } = parts[0];
-  if (run.error !== undefined || !run.stats) return run;
-  if (run.stats.frames) {
-    const profile = run.stats.frames;
-    for (const part of parts) {
-      const block = part.run;
-      const frames = block?.stats?.frames;
-      const mismatch = frames ? replayMismatch(profile, frames) : 'missing trace';
-      if (mismatch) {
+  const stats: Stats[] = [];
+  for (const { run: block } of parts) {
+    if (block.error !== undefined) return block;
+    if (!block.stats)
+      return {
+        ...run,
+        stats: undefined,
+        error: new Error('Benchmark block produced no measurements'),
+      };
+    if (block.stats.kind !== run.stats?.kind || block.stats.argsDigest !== run.stats.argsDigest)
+      return { ...run, stats: undefined, error: new Error('Benchmark case changed between blocks') };
+    if (run.stats?.frames) {
+      const profile = block.stats.frames;
+      const mismatch = profile ? replayMismatch(run.stats.frames, profile) : 'missing trace';
+      if (mismatch)
         return {
           ...run,
           stats: undefined,
-          error: block?.error ?? new Error('Frame replay changed between blocks ✦ ' + mismatch),
+          error: new Error('Frame replay changed between blocks ✦ ' + mismatch),
         };
-      }
     }
+    stats.push(block.stats);
   }
-  // A block whose run produced no stats is dropped rather than voiding
-  // the whole bench; the surviving blocks still replicate independently.
-  const survivors = parts.filter((p) => p.run.stats);
-  if (survivors.length < parts.length) {
-    console.error(
-      `labs: bench "${run.name || 'anonymous'}" lost ` +
-        `${parts.length - survivors.length} of ${parts.length} blocks ` +
-        `(no stats produced); merging the ${survivors.length} that completed`
-    );
-  }
-  if (survivors.length < 2) return run;
-  const stats = survivors.map((p) => p.run.stats!);
+  if (stats.length < 2) return run;
   const snapshots = stats.map((s) => s.snapshot).filter((s) => s !== undefined);
   const [first, ...rest] = snapshots;
   const tolerance = Number(process.env.LABS_SNAPSHOT_TOLERANCE ?? 1e-9);
   // A candidate's first replay may already differ from the eventual baseline.
   const snapshotVariants =
-    run.stats.frames && snapshots.length === stats.length
+    stats[0].frames && snapshots.length === stats.length
       ? rest.filter((snapshot) => snapshotsDiffer(first, snapshot, 0))
       : undefined;
   const varyingOutput =
@@ -414,7 +418,7 @@ function mergeCase(parts: CaseBlock[]): Run {
     stats: {
       ...mergeStats(
         stats,
-        survivors.map((p) => p.calibrationRate)
+        parts.map((p) => p.calibrationRate)
       ),
       unsettled: stats.some((s) => s.unsettled),
       varyingOutput,
@@ -471,7 +475,7 @@ function makeBlockExecutor(
       trial: undefined as Trial | undefined,
       plans: [] as BlockPlan[],
       cases: job.names.map((name, only) => {
-        const key = job.frames ? JSON.stringify([job.group, name || 'anonymous']) : '';
+        const key = job.frames ? caseId(job.group, name) : '';
         if (key && seen.has(key)) throw new Error('Duplicate frame case ' + key);
         if (key) seen.add(key);
         return { only, key, parts: [] as CaseBlock[] };
@@ -497,8 +501,8 @@ function makeBlockExecutor(
         const started = performance.now();
         const part = await runTrial(index, only, block ? plans : undefined, gc);
         const run = part.trial.runs[only];
-        if (frames && run.name !== group.job.names[only])
-          throw new Error('Frame case changed during replay');
+        if (run.name !== group.job.names[only])
+          throw new Error('Benchmark case changed during measurement');
         const trace = run.stats?.frames?.traces[0];
         if (trace) {
           trace.cpuRate = part.calibrationRate;

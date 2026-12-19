@@ -177,18 +177,29 @@ describe('checking results', () => {
     ).rejects.toThrow('one snapshot source');
   });
 
-  it('gives manual-timing benches nothing to snapshot', async () => {
-    let seen: unknown = 'unset';
-
+  it('treats numbers returned by the workload as results', async () => {
+    let clock = 0;
     const stats = await measure(
       function* () {
-        seen = yield { budget: 'manual', manual: () => 1 };
+        const value = yield async () => {
+          clock += 50;
+          return 1;
+        };
+        return value;
       },
-      { ...fast, min_samples: 2, max_samples: 3 }
+      {
+        now: () => clock,
+        batch: false,
+        gc: false,
+        warmup_samples: 0,
+        min_samples: 3,
+        max_samples: 3,
+        min_cpu_time: 0,
+      }
     );
 
-    expect(seen).toBeUndefined();
-    expect(stats.snapshot).toBeUndefined();
+    expect(stats.snapshot).toBe(1);
+    expect(stats.samples).toEqual([50, 50, 50]);
   });
 
   it('records a failed check as an assertion error with no stats', async () => {
@@ -310,7 +321,7 @@ describe('comparing outputs', () => {
     expect(unchecked.benches[0].kind).toBe('eligible');
   });
 
-  it('lists candidate failures apart from crashes and skips errored baselines', () => {
+  it('keeps failures from either side in the comparison outcome', () => {
     const failed = compare(
       syntheticResult('a'),
       syntheticResult('b', { error: { name: 'AssertionError', message: 'expected 3 but got 2' } }),
@@ -319,7 +330,9 @@ describe('comparing outputs', () => {
     expect(failed.benches[0]).toMatchObject({ kind: 'failed', check: true });
     const lines = captureReport(failed);
     expect(lines.map((line) => line.trim())).toContain('failed (1)');
-    expect(lines.some((line) => line.includes('check failed: expected 3 but got 2'))).toBe(true);
+    expect(
+      lines.some((line) => line.includes('check failed: candidate ✦ expected 3 but got 2'))
+    ).toBe(true);
 
     const crashed = compare(
       syntheticResult('a'),
@@ -333,10 +346,10 @@ describe('comparing outputs', () => {
       syntheticResult('b'),
       CONFIG
     );
-    expect(baseline.benches[0]).toMatchObject({ kind: 'skipped' });
-    if (baseline.benches[0].kind === 'skipped') {
-      expect(baseline.benches[0].reason).toContain('baseline run failed its check');
-    }
+    expect(baseline).toMatchObject({
+      outcome: 'failed',
+      benches: [{ kind: 'failed', check: true, message: 'baseline ✦ nope' }],
+    });
   });
   it('shows no stale statistics for benchmarks that cannot be compared', () => {
     const result = compare(syntheticResult('a'), syntheticResult('b'), CONFIG);

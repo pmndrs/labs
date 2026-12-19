@@ -80,6 +80,12 @@ function digest(text: string) {
   return bytesToHex(sha256(new TextEncoder().encode(text))).slice(0, 16);
 }
 
+/** Capture bound values before setup can mutate them or worker transport can erase their types. */
+export function argumentDigest(args: Record<string, unknown>) {
+  const names = Object.keys(args).sort();
+  if (names.length) return inputDigest(names.map((name) => [name, args[name]]));
+}
+
 /** Preserves numeric values and hashes other outputs. */
 export function toSnapshot(value: unknown): Snapshot {
   return numeric(value, { left: 16384 }) ?? digest(serialize(value));

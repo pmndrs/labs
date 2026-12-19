@@ -54,11 +54,13 @@ const NOOP_B = new Proxy({} as B, {
   get: (_, prop) => (prop === 'run' ? () => Promise.resolve({}) : () => NOOP_B),
 });
 
-// Keep generator overloads first to prevent implicit any on yield expressions.
+// A generator must satisfy the yield contract even if it takes no arguments.
+type BenchFn<Result> = () => Result extends Generator | AsyncGenerator ? never : Result;
+
 export function bench(gen: GeneratorBench): B;
 export function bench(name: string, gen: GeneratorBench): B;
-export function bench(fn: () => any): B;
-export function bench(name: string, fn: () => any): B;
+export function bench<Result>(fn: BenchFn<Result>): B;
+export function bench<Result>(name: string, fn: BenchFn<Result>): B;
 export function bench(nameOrFn: string | ((...args: any[]) => any), fn?: any): B {
   if (typeof nameOrFn === 'function') {
     if (!matchesGrep(effectiveTags([]), 'anonymous')) return NOOP_B;
@@ -77,9 +79,7 @@ function namedTrial<T extends B>(name: string, create: (name: string) => T): T {
 }
 
 /**
- * A bench timed on the GPU. The generator receives the WebGPU device and a
- * shader cache buster and yields `{ compute }` or `{ render, draw }` for a pass
- * labs times with timestamp queries, or `{ time }` for its own GPU time.
+ * Yield `{ compute }` or `{ render, draw }` to measure a WebGPU pass with timestamp queries.
  */
 bench.gpu = (name: string, gen: GpuGeneratorBench): B =>
   namedTrial(name, (alias) => new B(alias, gen)).gpu();

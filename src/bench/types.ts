@@ -5,6 +5,7 @@
  * every later block, so all blocks of a bench do identical work.
  */
 export interface BlockPlan {
+  clock?: 'cpu' | 'gpu';
   batch: boolean;
   batch_samples: number;
   batch_unroll: number;
@@ -148,6 +149,7 @@ export interface Stats {
   /** Hardware counters supplied by the runtime backend. */
   counters?: any;
   kind: 'fn' | 'yield' | 'gpu' | 'frames';
+  argsDigest?: string | null;
   frames?: import('./frames.ts').FrameProfile;
   min: number;
   max: number;
@@ -206,9 +208,10 @@ export interface BenchState {
   gpu: Promise<GPUDevice>;
   fresh: (code: string) => string;
 }
+type CpuYield = (() => unknown) | ({ bench: (...args: any[]) => unknown } & Record<string, unknown>);
 export type GeneratorBench = (
   state: BenchState
-) => Generator<any, any, any> | AsyncGenerator<any, any, any>;
+) => Generator<CpuYield, any, any> | AsyncGenerator<CpuYield, any, any>;
 
 /** What a GPU bench's generator receives: the shared device and a shader cache buster. */
 export interface GpuState {
@@ -216,11 +219,8 @@ export interface GpuState {
   fresh: (code: string) => string;
   get(name: string): any;
 }
-/** A GPU bench yields a pass timed on the GPU or a self-timed duration. */
-export type GpuYield = (
-  import('./lib/gpu.ts').GpuPass<void, void> | { time: () => number | Promise<number> }
-) &
-  Record<string, unknown>;
+/** A compute or render pass timed by WebGPU timestamp queries. */
+export type GpuYield = import('./lib/gpu.ts').GpuPass<void, void> & Record<string, unknown>;
 export type GpuGeneratorBench = (
   state: GpuState
 ) => Generator<GpuYield, any, any> | AsyncGenerator<GpuYield, any, any>;
@@ -258,7 +258,6 @@ export interface MeasureOptions {
   gc?: boolean | ((() => void) & { fallback?: boolean });
   $counters?: any;
   params?: Record<string | number, (...args: any[]) => any>;
-  manual?: string | false;
   args?: Record<string, any>;
   /** Receives the first untimed result before warmup. */
   $first?: (value: unknown) => void | Promise<void>;
@@ -300,6 +299,11 @@ export interface Context {
   runtime: string | null;
   cpu: { freq: number; name: string | null };
   noop: { fn?: Stats; fn_gc?: Stats };
+}
+
+/** A worker already runs inside one file. Saved comparisons include its path under benchDir. */
+export function caseId(group: string | undefined, name: string, file?: string) {
+  return JSON.stringify([file, group ?? '', name || 'anonymous']);
 }
 
 export interface BlockJob {

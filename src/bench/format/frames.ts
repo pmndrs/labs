@@ -4,6 +4,21 @@ import type { FrameComparison } from '../../frame-compare.ts';
 import { formatDelta, formatP } from '../../utils/format.ts';
 import { formatNs } from '../../utils/units.ts';
 
+export function frameMetricLabel(metric: FrameProfile['metric']) {
+  return {
+    stutter: 'stutter per run',
+    interval: 'avg frame time',
+    gpu: 'GPU mean of medians',
+    work: 'CPU mean of medians',
+  }[metric];
+}
+
+export function frameTest(bench: FrameComparison, format = formatP) {
+  return bench.equivalenceP === undefined
+    ? 'p ' + format(bench.p)
+    : 'equivalence p ' + format(bench.equivalenceP);
+}
+
 export function frameChange(bench: FrameComparison) {
   if (bench.baseline.metric !== 'stutter' && bench.change !== null) return formatDelta(bench.change);
   return (bench.differenceMs > 0 ? '+' : '') + bench.differenceMs.toFixed(2) + ' ms';
@@ -48,11 +63,11 @@ function graphs(profiles: FrameProfile[], width: number) {
   const metrics: ('intervalMs' | 'workMs' | 'gpuMs')[] = ['intervalMs', 'workMs'];
   if (profiles.every((p) => p.traces.every((t) => t.gpuMs))) metrics.push('gpuMs');
   for (const metric of metrics) {
-    const label = { intervalMs: 'gap', workMs: 'work', gpuMs: 'GPU' }[metric];
+    const label = { intervalMs: 'frame', workMs: 'CPU', gpuMs: 'GPU' }[metric];
     const rows = frameSparklines(profiles, metric, width - 21);
     for (const [i, { bars, max }] of rows.entries()) {
       const side = profiles.length === 1 ? '' : i ? 'B ' : 'A ';
-      lines.push((side + label).padEnd(7) + bars + '  ' + max.toFixed(2) + ' ms');
+      lines.push((side + label).padEnd(8) + bars + '  ' + frameTime(max));
     }
   }
   return lines;
@@ -77,8 +92,8 @@ export function longFrames({ longGaps, longGapShare }: Summary) {
 }
 
 function summary(s: Summary) {
-  const parts = [frameRate(s), 'avg work ' + s.workMs.avg.toFixed(2) + ' ms'];
-  if (s.gpuMs) parts.push('avg GPU ' + s.gpuMs.avg.toFixed(2) + ' ms');
+  const parts = [frameRate(s), 'avg CPU ' + frameTime(s.workMs.avg)];
+  if (s.gpuMs) parts.push('avg GPU ' + frameTime(s.gpuMs.avg));
   if (s.drawCalls)
     parts.push(Number(s.drawCalls.avg.toFixed(1)) + (s.drawCalls.avg === 1 ? ' draw' : ' draws'));
   return parts.join(' ✦ ');
@@ -98,7 +113,7 @@ function intervals(s: Summary) {
     ' ms' +
     ' ✦ ' +
     longGaps +
-    (longGaps === 1 ? ' long gap' : ' long gaps')
+    (longGaps === 1 ? ' long frame' : ' long frames')
   );
 }
 
@@ -111,12 +126,12 @@ function table(a: Summary, b: Summary, width: number) {
     ['p50', (s) => s.intervalMs.p50.toFixed(2)],
     ['p95', (s) => s.intervalMs.p95.toFixed(2)],
     ['p99', (s) => s.intervalMs.p99.toFixed(2)],
-    ['avg work', (s) => s.workMs.avg.toFixed(2)],
+    ['avg CPU', (s) => s.workMs.avg.toFixed(2)],
   ];
   if (a.gpuMs || b.gpuMs) metrics.push(['avg GPU', (s) => s.gpuMs?.avg.toFixed(2) ?? '—']);
   if (a.drawCalls || b.drawCalls)
     metrics.push(['draws', (s) => (s.drawCalls ? String(Number(s.drawCalls.avg.toFixed(1))) : '—')]);
-  metrics.push(['long gaps', (s) => String(s.longGaps ?? '—')]);
+  metrics.push(['long frames', (s) => String(s.longGaps ?? '—')]);
   const columns = metrics.map(([name, value]) => [name, value(a), value(b)]);
   const lines = ['ms', 'A ', 'B '];
   for (const column of columns) {
@@ -148,19 +163,13 @@ export function frameComparisonReport(bench: FrameComparison, width: number) {
   const { baseline: a, candidate: b, paired } = bench;
   const before = summarizeFrames(a);
   const after = summarizeFrames(b);
-  const label = {
-    gpu: 'GPU mean of medians',
-    work: 'work mean of medians',
-    interval: 'avg gap',
-    stutter: 'excess per run',
-  }[a.metric];
   return [
-    label +
+    frameMetricLabel(a.metric) +
       ' ' +
-      bench.baselineMs.toFixed(2) +
+      frameTime(bench.baselineMs) +
       ' → ' +
-      bench.candidateMs.toFixed(2) +
-      ' ms ✦ change ' +
+      frameTime(bench.candidateMs) +
+      ' ✦ change ' +
       frameChange(bench) +
       ' ✦ ' +
       bench.verdict,
@@ -168,9 +177,8 @@ export function frameComparisonReport(bench: FrameComparison, width: number) {
       ? a.traces.length + (a.traces.length === 1 ? ' randomized pair' : ' randomized pairs')
       : a.traces.length + ' + ' + b.traces.length + ' independent runs') +
       ' ✦ ' +
-      (bench.exact ? 'exact' : 'sampled') +
-      ' p ' +
-      formatP(bench.p),
+      (bench.exact ? 'exact ' : 'sampled ') +
+      frameTest(bench),
     ...table(before, after, width),
     '─'.repeat(width),
     'A baseline ✦ B candidate ✦ peaks over ' + a.frames + ' frames',

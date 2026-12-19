@@ -211,6 +211,7 @@ describe('GPU benches', () => {
         ])
       );
       expect(stats.dispatch.kind).toBe('gpu');
+      expect(stats.dispatch.plan?.clock).toBe('gpu');
       expect(stats.dispatch.samples.length).toBeGreaterThan(40);
       // The GPU clock settles at one of a few levels per process, so most
       // blocks agree closely while a minority may sit at another level. Each
@@ -230,34 +231,21 @@ describe('GPU benches', () => {
   );
 
   it.each(runtimes)(
-    'counts custom timer passes and runs their cleanup in %s',
+    'rejects user-supplied GPU durations in %s',
     { timeout: 120_000 },
     (runtime, _, extra) => {
       const output = setup(
         runtime,
         { ...extra, blocks: 2 },
         `import { bench } from '@pmndrs/labs';
-        bench.gpu('custom', function* ({ device }) {
-          let pending = false;
-          yield {
-            time: async () => {
-              if (pending) throw new Error('previous pass was not cleaned up');
-              pending = true;
-              device.createBuffer({ size: 64, usage: GPUBufferUsage.STORAGE });
-              await device.queue.onSubmittedWorkDone();
-              return 100000;
-            },
-            after: () => { pending = false; },
-          };
+        bench.gpu('custom', function* () {
+          yield { time: async () => 100000 };
         });`
       );
-      expect(output.status, output.stderr || output.error?.message).toBe(0);
-      const [bench] = JSON.parse(output.stdout).benches;
-      expect(bench.clock).toBe('gpu');
-      expect(bench.vramBytes).toEqual({ resident: 0, perPass: 64 });
-      const stats = loadResult(join(project, '.labs'), 'gpu').files[0].benchmarks[0].runs[0].stats!;
-      expect(stats.blocks!.medians).toHaveLength(2);
-      expect(stats.samples.every((sample) => sample === 100000)).toBe(true);
+      expect(output.status, output.stderr || output.error?.message).toBe(1);
+      expect(JSON.parse(output.stdout).benches[0].message).toContain(
+        'Yield a compute or render pass'
+      );
     }
   );
 

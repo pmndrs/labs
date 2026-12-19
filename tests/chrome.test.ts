@@ -193,23 +193,15 @@ describe('Chrome benchmarks', () => {
         });
         bench('buffer', function* () {
           let buffer = new Uint8Array(0);
-          yield {
-            budget: 'manual',
-            manual: () => { buffer = new Uint8Array(65536); return 1; },
-          };
+          yield () => { buffer = new Uint8Array(65536); };
           return buffer.byteLength;
-        }).gc(false);
-        bench('manual', function* () {
-          yield { budget: 'manual', manual: () => typeof globalThis.__LABS_GC_OBSERVER === 'function' ? 5 : 1000 };
-        });`,
+        }).batch(false).gc(false);`,
         { runtime: 'chrome', minSamples: 12 }
       );
       const output = run();
       expect(output.status, output.stderr).toBe(0);
       const saved = loadResult(join(project, '.labs'), 'chrome-test');
-      const [collections, buffer, manual] = saved.files[0].benchmarks.map(
-        (trial) => trial.runs[0].stats!
-      );
+      const [collections, buffer] = saved.files[0].benchmarks.map((trial) => trial.runs[0].stats!);
       const iterations =
         collections.samples.length * (collections.plan!.batch ? collections.plan!.batch_samples : 1);
       expect(collections.gc).toMatchObject({
@@ -219,12 +211,14 @@ describe('Chrome benchmarks', () => {
         maxKind: 'major',
       });
       expect((collections.gc as { total: number }).total).toBeGreaterThan(0);
+      expect((collections.gc as { timed: number }).timed).toBeCloseTo(
+        collections.avg * iterations,
+        3
+      );
       expect(buffer.gc).toBeUndefined();
       expect(buffer.heap?.p50).toBeGreaterThanOrEqual(65536);
       expect(buffer.heap?.p50).toBeLessThan(66560);
-      expect(manual.samples.every((sample) => sample === 5)).toBe(true);
-      expect(manual.avg).toBe(5);
-      expect((manual.gc as { timed: number }).timed).toBe(manual.plan!.samples * 5 * 2);
+      expect(buffer.snapshot).toBe(65536);
       const report = JSON.parse(output.stdout);
       expect(report.benches[0].gc.source).toBeUndefined();
       expect(report.benches[1].heapBytes.source).toBe('replay');

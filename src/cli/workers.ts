@@ -8,8 +8,6 @@ export interface WorkerSpec {
   args: string[];
   env: NodeJS.ProcessEnv;
   cwd?: string;
-  /** Names the worker in its failure message. */
-  name?: string;
   /**
    * Captures output instead of inheriting the terminal. Progress events
    * arrive as JSON lines on fd 3 and bench output is passed through as lines.
@@ -35,17 +33,19 @@ function readLines(stream: NodeJS.ReadableStream, onLine: (line: string) => void
 /**
  * A worker holds the CPU until its next request or exit. Microbenchmarks
  * alternate turns. Matching frame replays run consecutively in random order.
- * Diagnostics wait until both workers finish measuring.
+ * Diagnostics wait until both workers finish measuring. Return each exit
+ * error in launch order so one worker cannot mask another's failure.
  */
-export function runWorkers(specs: WorkerSpec[]): Promise<void> {
-  return new Promise((resolve, reject) => {
+export function runWorkers(specs: WorkerSpec[]): Promise<Array<Error | undefined>> {
+  return new Promise((resolve) => {
+    if (!specs.length) return resolve([]);
+    const errors = specs.map((): Error | undefined => undefined);
     const waiting: ChildProcess[] = [];
     const blocks = new Map<ChildProcess, { block: number; key: string }>();
     const pairs = new Map<ChildProcess, string>();
     const diagnosing = new Set<ChildProcess>();
     let holder: ChildProcess | null = null;
     let alive = specs.length;
-    let failure: Error | undefined;
 
     const dispatch = () => {
       if (holder || waiting.length !== alive) return;
@@ -73,7 +73,7 @@ export function runWorkers(specs: WorkerSpec[]): Promise<void> {
       if (i !== -1) waiting.splice(i, 1);
     };
 
-    for (const spec of specs) {
+    for (const [index, spec] of specs.entries()) {
       const child = spawn(spec.execPath ?? process.execPath, spec.args, {
         cwd: spec.cwd,
         stdio: spec.live
@@ -113,19 +113,14 @@ export function runWorkers(specs: WorkerSpec[]): Promise<void> {
         release(child);
         pairs.delete(child);
         blocks.delete(child);
-        if (err && spec.name) err.message = `${spec.name}: ${err.message}`;
-        failure ??= err;
-        if (--alive === 0) {
-          if (failure) reject(failure);
-          else resolve();
-          return;
-        }
+        errors[index] ??= err;
+        if (--alive === 0) return resolve(errors);
         dispatch();
       };
       child.on('error', (err) => {
         // A process that never started emits no exit
         if (child.pid === undefined) finish(err);
-        else failure ??= err;
+        else errors[index] ??= err;
       });
       // Close rather than exit so captured output is complete
       child.on('close', (code, signal) => {

@@ -92,18 +92,14 @@ describe('adaptive warmup', () => {
     expect(stats.plan?.batch).toBe(cost < 65_536);
   });
 
-  it.each([false, true])('settles a consistent 20 ms call with self-timing %s', async (manual) => {
+  it('settles a consistent 20 ms call', async () => {
     let clock = 0;
-    const work = () => {
-      clock += 20e6;
-      return 20e6;
-    };
-    const options = { now: () => clock, gc: false as const, min_samples: 20, min_cpu_time: 200e6 };
-    const stats = manual
-      ? await measure(function* () {
-          yield { time: work };
-        }, options)
-      : await measure(work, options);
+    const stats = await measure(
+      () => {
+        clock += 20e6;
+      },
+      { now: () => clock, gc: false, min_samples: 20, min_cpu_time: 200e6 }
+    );
 
     expect(stats.warmup?.time).toBeLessThanOrEqual(500e6);
     expect(stats.unsettled).toBeUndefined();
@@ -283,7 +279,13 @@ describe('adaptive warmup', () => {
   it('warms a fresh block before replaying an unbatched pilot plan', async () => {
     let clock = 0;
     let calls = 0;
-    const plan: BlockPlan = { batch: false, batch_samples: 0, batch_unroll: 4, samples: 7 };
+    const plan: BlockPlan = {
+      clock: 'cpu',
+      batch: false,
+      batch_samples: 0,
+      batch_unroll: 4,
+      samples: 7,
+    };
     const tune: MeasureOptions = {
       now: () => clock,
       gc: false,
