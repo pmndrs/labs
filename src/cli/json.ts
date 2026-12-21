@@ -1,3 +1,4 @@
+import { summarizeMeasurements } from '../bench/measurements.ts';
 import { observedGcCost } from '../bench/format/gc.ts';
 import { summarizeFrames } from '../frame-summary.ts';
 import { steadyState } from '../bench/diagnostics.ts';
@@ -75,6 +76,11 @@ export function runJson(result: SavedResult, config: LabsConfig, saved: boolean)
             ...(stats?.frames
               ? { frames: { ...stats.frames, summary: summarizeFrames(stats.frames) } }
               : {}),
+            ...(stats?.measurements ? {
+              metric: stats.plan?.reported?.metric,
+              measurements: stats.measurements,
+              summary: summarizeMeasurements(stats.measurements),
+            } : {}),
             timeNs: stats
               ? { avg: stats.avg, p75: stats.p75, p99: stats.p99, min: stats.min, max: stats.max }
               : null,

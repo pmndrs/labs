@@ -222,6 +222,28 @@ Live results show FPS, frame time percentiles, long frames, and stutter. The gra
 
 </details>
 
+### Reported measurements
+
+When a renderer owns submission, use the same step with `bench.gpu` or `bench.frames`. Record counters in the step and resolve timestamps after the run.
+
+```ts
+bench
+  .gpu('scene', async function* ({ device }) {
+    const scene = await createScene(device)
+    const replay = yield ({ index, record }) => {
+      scene.render(index)
+      record('triangles', 'count', scene.triangles)
+    }
+    const times = await scene.readTimestamps()
+    replay.record('renderGpu', 'ms', ({ index }) => times[index])
+  })
+  .warmup(60)
+  .samples(180)
+  .metric('renderGpu')
+```
+
+A GPU step runs back to back. For paced frames use `.frames(180)` in place of `.samples(180)`. Both default to 60 warmup steps and 180 samples. Indices include warmup. Labs keeps one finite, nonnegative value per measured step. Choose a duration (`ms`, `us` or `ns`) for comparison. Reported timings stay separate from native GPU queries.
+
 ## Guarantees
 
 - Labs measures CPU work with the runtime clock and GPU passes with timestamp queries.

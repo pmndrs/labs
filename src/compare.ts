@@ -1,3 +1,4 @@
+import { measurementSchema } from './bench/measurements.ts';
 import { frameComparisonReport } from './bench/format/frames.ts';
 import { compareFrames, type FrameComparison } from './frame-compare.ts';
 import { replayMismatch, type FrameProfile } from './bench/frames.ts';
@@ -224,6 +225,7 @@ function trialRuns(trial: ComparableTrial): Array<IndexEntry & { name: string }>
         : (stats?.frames?.args ??
           (parameterized || Object.keys(args ?? {}).length ? null : undefined)),
     frames: stats?.frames,
+    reported: stats?.plan?.reported && JSON.stringify([stats.plan.reported, stats.plan.samples, measurementSchema(stats.measurements)]),
     varyingOutput: stats?.varyingOutput,
     snapshotVariants: stats?.snapshotVariants,
     warnings: samplingWarnings(stats, true).map((warning) => warning.message),
@@ -269,6 +271,7 @@ interface IndexEntry {
   skipped?: string;
   argsDigest?: string | null;
   frames?: FrameProfile;
+  reported?: string;
   p99: number;
   samples: number[];
   clock?: 'cpu' | 'gpu';
@@ -436,6 +439,7 @@ function compareTimings(
     return skip(`Benchmark runtime differs (${base.runtime} vs ${run.runtime})`);
   if (!base.frames && (!base.clock || !run.clock))
     return skip('Cannot verify the timing source ✦ record the benchmark again');
+  if (base.reported !== run.reported) return skip('Reported GPU measurements differ');
   if (base.clock !== run.clock) return skip('Cannot compare CPU and GPU timings');
   if (
     !!(base.gcStats && base.gcStats.source !== 'replay') !==

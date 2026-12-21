@@ -1,3 +1,4 @@
+import { measurementSchema, recording, type Measurements, type Replay, type Sample } from './measurements.ts';
 import { frameMetricIssue } from '../frame-summary.ts';
 import { median, sampleStats } from '../stats.ts';
 import { GcObservation, GcScope } from './lib/gc.ts';
@@ -6,7 +7,7 @@ import { calibrateFrameRate, runFrameLoop } from './lib/frame-loop.ts';
 import { clockWarning } from './lib/clock.ts';
 import { now as runtimeNow } from './lib/runtime.ts';
 import { samplingShift } from './lib/warmup.ts';
-import type { BenchState, BlockPlan, MeasureOptions, Stats } from './types.ts';
+import type { BenchState, BlockPlan, MeasureOptions, Snapshot, Stats } from './types.ts';
 import { argumentDigest, inputDigest } from './lib/snapshot.ts';
 
 export interface FrameOptions<Input = undefined> {
@@ -15,11 +16,11 @@ export interface FrameOptions<Input = undefined> {
   hz?: number | 'uncapped';
   stepHz?: number;
   seed?: number;
-  metric?: 'interval' | 'work' | 'gpu' | 'stutter';
+  metric?: 'interval' | 'work' | 'gpu' | 'stutter' | (string & {});
   input?: (frame: number, random: () => number) => Input;
 }
 
-export interface Frame<Input = unknown> {
+export interface Frame<Input = unknown> extends Sample {
   readonly frame: number;
   readonly time: number;
   readonly delta: number;
@@ -35,9 +36,10 @@ export type FrameBench<Input = unknown> = (
     seed: number;
     random: () => number;
   }
-) => Generator<Scene<Input>, unknown, void> | AsyncGenerator<Scene<Input>, unknown, void>;
+) => Generator<Scene<Input>, unknown, Replay<Frame<Input>>> | AsyncGenerator<Scene<Input>, unknown, Replay<Frame<Input>>>;
 
 export interface FrameTrace {
+  measurements?: Measurements;
   intervalMs: number[];
   workMs: number[];
   gpuMs?: number[];
@@ -68,6 +70,7 @@ export interface FrameProfile {
 
 // All profile fields describe the workload. Per-replay observations belong in traces.
 export function replayMismatch(a: FrameProfile, b: FrameProfile) {
+  if (measurementSchema(a.traces[0]?.measurements) !== measurementSchema(b.traces[0]?.measurements)) return 'measurements';
   const fields = Object.keys({ ...a, ...b }) as (keyof FrameProfile)[];
   return fields.find((key) => key !== 'traces' && JSON.stringify(a[key]) !== JSON.stringify(b[key]));
 }
@@ -87,8 +90,6 @@ export async function planFrames<Input>(
     hz: target,
     metric = target === 'uncapped' ? 'work' : 'stutter',
   } = options;
-  if (!Number.isSafeInteger(frames) || frames < 1 || !Number.isSafeInteger(warmup) || warmup < 0)
-    throw new RangeError('Expected a positive frame count and non-negative warmup count');
   if (target !== 'uncapped' && options.stepHz !== undefined)
     throw new TypeError("stepHz requires .hz('uncapped')");
   const rate = target === 'uncapped' ? options.stepHz : target;
@@ -96,7 +97,7 @@ export async function planFrames<Input>(
     throw new RangeError('Expected a positive finite frame rate');
   if (!Number.isInteger(seed) || seed < 0 || seed > 0xffffffff)
     throw new RangeError('Expected a 32-bit unsigned seed');
-  if (!['interval', 'work', 'gpu', 'stutter'].includes(metric))
+  if (typeof metric !== 'string' || !metric)
     throw new TypeError('Invalid frame metric');
   const bound = args && argumentDigest(args);
   const browser = typeof window !== 'undefined';
@@ -108,18 +109,18 @@ export async function planFrames<Input>(
   const hz = rate ?? (native ? (frameHz ?? Math.max(1, Math.round(idleHz!))) : 60);
   const delta = 1000 / hz;
   const random = randomSource(seed);
-  const steps = Array.from({ length: warmup + frames }, (_, frame) => ({
-    frame,
-    time: frame * delta,
+  const data = recording(frames, warmup, (sample) => ({
+    ...sample, frame: sample.index,
+    time: sample.index * delta,
     delta,
-    input: options.input ? structuredClone(options.input(frame, random)) : (undefined as Input),
+    input: options.input ? structuredClone(options.input(sample.index, random)) : (undefined as Input),
   }));
   const profile: FrameProfile = { loop, frames, warmup, hz, seed, metric, traces: [] };
   if (native) profile.native = true;
   if (bound) profile.args = bound;
-  if (options.input) profile.inputs = inputDigest(steps.map((s) => s.input));
+  if (options.input) profile.inputs = inputDigest(data.steps.map((s) => s.input));
   if (browser) profile.viewport = [innerWidth, innerHeight, devicePixelRatio];
-  return { profile, steps, idleHz, state: { seed, random: randomSource(seed) } };
+  return { profile, ...data, idleHz, state: { seed, random: randomSource(seed) } };
 }
 
 export function rejectUncappedGpu(): never {
@@ -184,10 +185,11 @@ async function prepareScene<Input>(
 }
 
 export async function captureFrames<Input>(
-  { profile, steps, idleHz }: Awaited<ReturnType<typeof planFrames<Input>>>,
+  { profile, steps, replay, finish, idleHz }: Awaited<ReturnType<typeof planFrames<Input>>>,
   scene: Scene<Input>,
   options: MeasureOptions,
-  gpu: ReturnType<typeof gpuScope>
+  gpu: ReturnType<typeof gpuScope>,
+  resume: (replay: Replay<Frame<Input>>) => Promise<Snapshot | undefined>
 ): Promise<Stats> {
   const { frames, warmup } = profile;
   const now = options.now ?? runtimeNow;
@@ -245,14 +247,14 @@ export async function captureFrames<Input>(
         throw new Error('Return frame counters on every measured step');
     }
     profile.traces.push(trace);
-    const observed =
-      profile.metric === 'gpu'
-        ? trace.gpuMs
-        : profile.metric === 'work'
-          ? trace.workMs
-          : trace.intervalMs;
+    const snapshot = await resume(replay);
+    const {metric} = profile;
+    const data = finish(['interval', 'work', 'stutter', 'gpu'].includes(metric) ? undefined : metric);
+    if (data) trace.measurements = data;
+    const observed = data?.[metric]?.values ?? (metric === 'gpu' ? trace.gpuMs : metric === 'work' ? trace.workMs : trace.intervalMs);
     return {
       ...frameStats(profile),
+      ...(snapshot !== undefined ? {snapshot} : {}),
       gc,
       timingShift: observed && samplingShift(Float64Array.from(observed), options.warmup_tolerance!),
       ...(profile.metric === 'work'

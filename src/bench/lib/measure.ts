@@ -1,7 +1,8 @@
 import { planFrames, captureFrames, rejectUncappedGpu } from '../frames.ts';
+import { milliseconds, recording, type Replay, type Sample } from '../measurements.ts';
 import { sampleStats, summarizeSorted } from '../../stats.ts';
 import type {
-  GeneratorBench,
+  GeneratorBench, GpuOptions,
   MeasureOptions,
   OptimizationSample,
   OptimizationTier,
@@ -92,9 +93,8 @@ function samplingOptions(options: MeasureOptions) {
   return opts;
 }
 
-async function finishGenerator(
+async function resumeGenerator(
   g: Generator | AsyncGenerator,
-  stats: Stats,
   first?: unknown,
   snapshot?: Snapshot
 ) {
@@ -105,8 +105,40 @@ async function finishGenerator(
       throw new TypeError('expected one snapshot source, not both a hook and a generator return');
     snapshot = toSnapshot(end.value);
   }
-  if (snapshot !== undefined) stats.snapshot = snapshot;
-  return stats;
+  return snapshot;
+}
+
+/** A renderer owns submission and resolves its timestamps after the last sample. */
+async function reportedGpu(
+  step: (sample: Sample) => unknown,
+  { samples = 180, warmup = 60, metric }: GpuOptions,
+  options: MeasureOptions,
+  resume: (replay: Replay) => Promise<Snapshot | undefined>
+): Promise<Stats> {
+  if (!metric) throw new TypeError('Select a reported GPU duration with .metric(name)');
+  if (options.batch) throw new TypeError('GPU measurements require one submission per sample');
+  const data = recording(samples, warmup, (sample) => sample);
+  for (const sample of data.steps) {
+    const result = step(sample);
+    if (result && 'then' in Object(result)) {
+      void Promise.resolve(result).catch(() => {});
+      throw new TypeError('GPU steps must be synchronous');
+    }
+  }
+  const snapshot = await resume(data.replay);
+  const measurements = data.finish(metric)!;
+  const {unit, values} = measurements[metric];
+  const scale = milliseconds(unit)! * 1e6;
+  const times = Float64Array.from(values, (value) => value * scale);
+  return {
+    kind: 'gpu',
+    debug: '',
+    ticks: samples,
+    measurements,
+    ...summarizeSamples(times, samples, options.warmup_tolerance!),
+    plan: {clock: 'gpu', reported: {metric, warmup}, batch: false, batch_samples: 1, batch_unroll: 1, samples},
+    ...(snapshot !== undefined ? {snapshot} : {}),
+  };
 }
 
 /**
@@ -141,8 +173,7 @@ async function benchGenerator(gen: (...args: any[]) => any, opts: any = {}): Pro
     const n = await g.next();
     if (replay) {
       if (n.done) throw new TypeError('Expected a frame step');
-      const stats = await captureFrames(replay, n.value, samplingOptions(opts), gpu);
-      return await finishGenerator(g, stats);
+      return await captureFrames(replay, n.value, samplingOptions(opts), gpu, (data) => resumeGenerator(g, data));
     }
 
     const work = n.value;
@@ -159,6 +190,12 @@ async function benchGenerator(gen: (...args: any[]) => any, opts: any = {}): Pro
     if (work?.after) opts.after = work.after;
 
     if (device && meter) {
+      if (!n.done && typeof work === 'function') {
+        meter.stop();
+        return await reportedGpu(work, opts.$gpuOptions ?? {}, samplingOptions(opts), (data) => resumeGenerator(g, data));
+      }
+      if (opts.$gpuOptions && Object.keys(opts.$gpuOptions).length)
+        throw new TypeError('Yield a step to configure reported GPU measurements');
       if (
         n.done ||
         !(typeof work?.compute === 'function' || (work?.render && typeof work.draw === 'function'))
@@ -178,7 +215,9 @@ async function benchGenerator(gen: (...args: any[]) => any, opts: any = {}): Pro
       } finally {
         await pass.finish();
       }
-      return await finishGenerator(g, stats);
+      const snapshot = await resumeGenerator(g);
+      if (snapshot !== undefined) stats.snapshot = snapshot;
+      return stats;
     }
 
     const hook = work?.snapshot;
@@ -208,7 +247,9 @@ async function benchGenerator(gen: (...args: any[]) => any, opts: any = {}): Pro
 
     const stats = await benchFn(fn, opts);
     stats.kind = 'yield';
-    return await finishGenerator(g, stats, first, snapshot);
+    snapshot = await resumeGenerator(g, first, snapshot);
+    if (snapshot !== undefined) stats.snapshot = snapshot;
+    return stats;
   } finally {
     // A throw anywhere above must not leave the device patched for the next case
     meter?.stop();

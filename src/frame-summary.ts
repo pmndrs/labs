@@ -1,3 +1,4 @@
+import { milliseconds, mergeMeasurements, summarizeMeasurements } from './bench/measurements.ts';
 import { mean, median, summarizeSorted } from './stats.ts';
 import type { FrameProfile, FrameTrace } from './bench/frames.ts';
 
@@ -22,6 +23,11 @@ function frameValue(profile: FrameProfile, trace: FrameTrace) {
       return median(trace.workMs);
     case 'interval':
       return mean(trace.intervalMs);
+    default: {
+      const column = trace.measurements?.[profile.metric];
+      const scale = column && milliseconds(column.unit);
+      if (scale && complete(column.values, profile.frames)) return median(column.values) * scale;
+    }
   }
 }
 
@@ -92,6 +98,7 @@ export function summarizeFrames(profile: FrameProfile) {
     excessMsPerRun: live ? mean(traces.map((t) => excess(t, budget))) : null,
     worst: resolved ? { block: Math.floor(worst / frames) + 1, frame: (worst % frames) + 1 } : null,
     intervalMs,
+    ...(traces[0]?.measurements ? { measurements: summarizeMeasurements(mergeMeasurements(traces.map((t) => t.measurements!))) } : {}),
     workMs: distribution(work),
     workOverBudget: work.filter((v) => v > budget).length / work.length,
     ...(gpu.length === gaps.length ? { gpuMs: distribution(gpu) } : {}),

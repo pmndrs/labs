@@ -1,4 +1,5 @@
-import { frameReport } from './format/frames.ts';
+import { summarizeMeasurements } from './measurements.ts';
+import { frameReport, measurementLines } from './format/frames.ts';
 import { ansi } from '../utils/ansi.ts';
 import { min as arrMin, max as arrMax } from '../utils/math.ts';
 import { truncate, formatNs, formatBytes, formatAmount } from '../utils/units.ts';
@@ -134,7 +135,10 @@ export function renderReport(
           continue;
         }
         const compact = trial.compact;
-        const unit = r.stats!.kind === 'gpu' ? '/pass' : '/iter';
+        if (r.stats!.measurements) {
+          for (const line of measurementLines(summarizeMeasurements(r.stats!.measurements))) print('  ' + line);
+        }
+        const unit = r.stats!.measurements ? '/sample' : r.stats!.kind === 'gpu' ? '/pass' : '/iter';
         const optimized_out = isLikelyOptimizedOut(r.stats!, trial.gcMode, ctx.noop);
         optimized_out_warning = optimized_out_warning || optimized_out;
 

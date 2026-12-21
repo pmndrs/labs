@@ -13,7 +13,7 @@ import {
   type BlockPlan,
   type Collection,
   type Context,
-  type GeneratorBench,
+  type GeneratorBench, type GpuOptions,
   type Trial,
   isAssertionError,
 } from './types.ts';
@@ -53,6 +53,7 @@ export class B {
   _batch?: boolean;
   _gc = true;
   _gpu = false;
+  _gpuOptions?: GpuOptions;
   private _requires: Requirement[] = [];
   _frames?: FrameOptions<unknown>;
 
@@ -195,6 +196,7 @@ export class B {
       ..._tune,
       batch: this._batch ?? _tune.batch,
       $gpu: this._gpu,
+      $gpuOptions: this._gpuOptions,
       $frames: this._frames,
       sample_gc: gcMode,
       // Allow browser adapters to skip collection when no native hook exists.
@@ -251,6 +253,25 @@ export class B {
       baseline: !!(this.flags & flags.baseline),
       style: { highlight: this._highlight, compact: !!(this.flags & flags.compact) },
     };
+  }
+}
+
+export class GpuTrial extends B {
+  override _gpuOptions: GpuOptions = {};
+
+  samples(count: number): this {
+    this._gpuOptions.samples = count;
+    return this;
+  }
+
+  warmup(count: number): this {
+    this._gpuOptions.warmup = count;
+    return this;
+  }
+
+  metric(name: string): this {
+    this._gpuOptions.metric = name;
+    return this;
   }
 }
 

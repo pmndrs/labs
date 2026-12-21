@@ -6,6 +6,7 @@
  */
 export interface BlockPlan {
   clock?: 'cpu' | 'gpu';
+  reported?: {metric: string; warmup: number};
   batch: boolean;
   batch_samples: number;
   batch_unroll: number;
@@ -151,6 +152,7 @@ export interface Stats {
   kind: 'fn' | 'yield' | 'gpu' | 'frames';
   argsDigest?: string | null;
   frames?: import('./frames.ts').FrameProfile;
+  measurements?: import('./measurements.ts').Measurements;
   min: number;
   max: number;
   avg: number;
@@ -221,9 +223,15 @@ export interface GpuState {
 }
 /** A compute or render pass timed by WebGPU timestamp queries. */
 export type GpuYield = import('./lib/gpu.ts').GpuPass<void, void> & Record<string, unknown>;
+export interface GpuOptions {
+  samples?: number;
+  warmup?: number;
+  metric?: string;
+}
+type GpuWork = GpuYield | ((sample: import('./measurements.ts').Sample) => void);
 export type GpuGeneratorBench = (
   state: GpuState
-) => Generator<GpuYield, any, any> | AsyncGenerator<GpuYield, any, any>;
+) => Generator<GpuWork, unknown, import('./measurements.ts').Replay> | AsyncGenerator<GpuWork, unknown, import('./measurements.ts').Replay>;
 
 export interface MeasureOptions {
   $frames?: import('./frames.ts').FrameOptions<unknown>;

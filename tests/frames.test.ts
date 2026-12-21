@@ -55,6 +55,55 @@ function profile(data: SavedResult) {
   return data.files[0].benchmarks[0].runs[0].stats!.frames!;
 }
 describe('frame replay', () => {
+  it('aligns counters and deferred readback with the measured inputs', async () => {
+    const flight = bench.frames<number>('flight', async function* () {
+      const times: number[] = [];
+      const replay = yield ({index, input, record}) => {
+        record('triangles', 'count', input);
+        times[index] = input * 2;
+      };
+      const results = await Promise.resolve(times);
+      replay.record('renderGpu', 'ms', ({frame}) => results[frame]);
+      return times.length;
+    }).hz('uncapped').warmup(2).frames(3).input(i => i + 1).metric('renderGpu');
+    const stats = (await flight.run(true)).runs[0].stats!;
+    expect(stats.snapshot).toBe(5);
+    const trace = stats.frames!.traces[0];
+    expect(trace.gpuMs).toBeUndefined();
+    expect(trace.measurements).toEqual({
+      triangles: {unit: 'count', values: [3, 4, 5]},
+      renderGpu: {unit: 'ms', values: [6, 8, 10]},
+    });
+  });
+
+  it('rejects missing results instead of shifting samples to the previous frame', async () => {
+    const flight = bench.frames('flight', function* () {
+      yield ({index, record}) => {
+        if (index !== 1) record('renderGpu', 'ms', 2);
+      };
+    }).hz('uncapped').warmup(0).frames(3).metric('renderGpu');
+    await expect(flight.run(true)).rejects.toThrow(/renderGpu once per measured sample/);
+  });
+
+  it('compares reported durations across replays with matching units', () => {
+    const a = recording('before');
+    const b = recording('after');
+    for (const data of [a, b]) {
+      profile(data).metric = 'renderGpu';
+      for (const trace of profile(data).traces) {
+        trace.measurements = {renderGpu: { unit: 'us', values: Array(180).fill(data === a ? 1000 : 2000) }};
+      }
+    }
+    const result = compare(a, b, config);
+    expect(compareJson(result).benches[0]).toMatchObject({
+      metric: 'renderGpu', baselineMs: 1, candidateMs: 2, verdict: 'slower',
+      candidate: {measurements: {renderGpu: {unit: 'us', p99: 2000}}},
+    });
+    expect(comparisonExitCode(result, true)).toBe(1);
+    for (const trace of profile(b).traces) trace.measurements!.renderGpu.unit = 'ms';
+    expect(compare(a, b, config).benches[0]).toMatchObject({kind: 'skipped'});
+  });
+
   it('repeats the same inputs from fresh state, excluding warmup from the trace', async () => {
     const visited: number[][] = [];
     let setup = 0,
