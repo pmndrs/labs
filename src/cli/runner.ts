@@ -424,13 +424,15 @@ export async function runCLI(args: string[]) {
       : fullBlockCount(config.blocks ?? 8);
   const requested = flagValue(benchArgs, '--runtime');
   const routes = Object.entries(config.environments ?? {});
-  const fallback = config.runtime ?? 'node';
-  for (const runtime of [requested, fallback, ...routes.map(([, runtime]) => runtime)]) {
+  for (const runtime of [requested, config.runtime, ...Object.values(config.environments ?? {})]) {
     if (runtime !== undefined && !['node', 'bun', 'chrome', 'firefox', 'webkit'].includes(runtime))
       error(`Invalid runtime "${runtime}". Expected node, chrome, bun, firefox, or webkit`);
   }
-  const filter = requested ?? (inspecting ? 'node' : undefined);
-  if (inspecting && (requested ?? (routes.length ? 'node' : fallback)) !== 'node')
+  // In a routed suite --runtime selects files. In a single-runtime suite it overrides the default.
+  const override = routes.length ? undefined : (requested as Runtime | undefined);
+  const fallback = override ?? config.runtime ?? 'node';
+  const filter = routes.length ? (requested ?? (inspecting ? 'node' : undefined)) : undefined;
+  if (inspecting && (filter ?? fallback) !== 'node')
     error('labs inspect reads V8 logs and only supports the node runtime');
 
   const description = flagValue(benchArgs, '-m') ?? flagValue(benchArgs, '--message');
@@ -493,12 +495,9 @@ export async function runCLI(args: string[]) {
     !!reference || shouldCompare
   );
   const selected = filesToRun.flatMap((file) => {
-    // With no file routes, --runtime keeps its single-suite override behavior.
-    const route = routes.find(([glob]) => posix.matchesGlob(file, glob));
-    const runtime = routes.length
-      ? (route?.[1] ?? fallback)
-      : ((requested as Runtime | undefined) ?? fallback);
-    return routes.length && filter && runtime !== filter ? [] : [{ file, runtime }];
+    const route = routes.find(([glob]) => posix.matchesGlob(file, glob.replace(/^(?:\.\/)+/, '')));
+    const runtime = route?.[1] ?? fallback;
+    return filter && runtime !== filter ? [] : [{ file, runtime }];
   });
   if (filesToRun.length && !selected.length) error('No bench files selected for ' + filter);
   if (config.counters && selected.some(({ runtime }) => runtime !== 'node'))

@@ -34,6 +34,7 @@ import { clockBadge, runtimeLabel } from './utils.ts';
 
 type RunEntry = {
   file: string;
+  badge: ReturnType<typeof clockBadge>;
   group: string;
   name: string;
   run: SavedBenchmarkRun;
@@ -164,7 +165,13 @@ function entries(result: SavedResult, config: LabsConfig): RunEntry[] {
               ].join(' ✦ ')
             : message;
         return {
-          file: file.file,
+          file:
+            result.hardware.runtime === 'mixed'
+              ? runtimeLabel(file.context?.runtime ?? null) + ' ' + file.file
+              : file.file,
+          badge: run.skipped
+            ? { text: 'skip ', style: GRAY }
+            : clockBadge(run.stats?.kind === 'gpu', !!run.stats?.frames),
           group: trial.groupName ?? '',
           name: run.name || trial.alias || 'anonymous',
           run,
@@ -315,7 +322,7 @@ function details(entry: RunEntry | undefined, width: number, state: TerminalView
     return canvas.lines(colors);
   }
   const stats = entry.run.error === undefined ? entry.run.stats : undefined;
-  const badge = clockBadge(stats?.kind === 'gpu', !!stats?.frames);
+  const { badge } = entry;
   const title = `${entry.symbol} ${badge.text} ${entry.name}`;
   const tiers = samplingTiers(stats?.optimization);
   const tier = tiers.length > 1 ? 'Mixed tiers' : tiers[0];
@@ -579,10 +586,7 @@ export function renderRunView(
       const bench = benches[row.index];
       const active = selected === row.index;
       if (active) canvas.fill(y, '\x1b[48;5;236m' + WHITE);
-      const badge = clockBadge(
-        bench.run.error === undefined && bench.run.stats?.kind === 'gpu',
-        !!bench.run.stats?.frames
-      );
+      const { badge } = bench;
       listRow(y, `${active ? '›' : ' '} ${bench.symbol} ${badge.text} ${row.text}`, bench);
       canvas.put(y, 3, bench.symbol, bench.color, 1);
       canvas.put(y, 5, badge.text, badge.style, 5);

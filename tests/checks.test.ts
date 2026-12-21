@@ -288,9 +288,9 @@ describe('comparing outputs', () => {
       reason: expect.stringContaining('node vs chrome'),
     });
     run.files[0].benchmarks[0].runs[0] = { name: 'unit', args: {}, skipped: 'WebGPU is unavailable' };
-    expect(compare(base, run, CONFIG).benches[0]).toMatchObject({
-      kind: 'skipped',
-      reason: expect.stringContaining('WebGPU is unavailable'),
+    expect(compare(base, run, CONFIG)).toMatchObject({
+      outcome: 'incomplete',
+      benches: [{ kind: 'skipped', reason: expect.stringContaining('WebGPU is unavailable') }],
     });
   });
 

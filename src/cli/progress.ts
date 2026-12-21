@@ -28,6 +28,7 @@ export type ProgressEvent =
       block: number;
       duration: number;
       median?: number;
+      skipped?: string;
       error?: string;
     };
 
@@ -101,6 +102,7 @@ export function applyEvent(progress: RunProgress, file: number, event: ProgressE
   bench.durations.push(event.duration);
   if (event.median !== undefined) bench.medians.push(event.median);
   if (event.error !== undefined) bench.error = event.error;
+  if (event.skipped) bench.status = { symbol: '–', message: event.skipped };
 }
 
 /** Final statuses in bench order, or the reason the worker failed. */
@@ -117,9 +119,9 @@ export function finishFile(
   else outcome.statuses.forEach((status, index) => (target.benches[index].status = status));
 }
 
-/** A failed pilot has no plan to replay, so its bench runs no further blocks. */
+/** Failed and skipped pilots have no plan to replay. */
 function blocksLeft(bench: BenchProgress, blocks: number): number {
-  return bench.error === undefined ? blocks - bench.durations.length : 0;
+  return bench.error === undefined && !bench.status ? blocks - bench.durations.length : 0;
 }
 
 /**
@@ -156,7 +158,7 @@ function fileSummary(file: FileProgress): { symbol: string; color: string; detai
   ].filter(Boolean);
   return {
     symbol: failed ? '✗' : warned ? '⚠' : skipped ? '–' : '✓',
-    color: failed ? RED : warned ? YELLOW : GREEN,
+    color: failed ? RED : warned ? YELLOW : skipped ? GRAY : GREEN,
     detail: [count, ...notes].join('  '),
   };
 }
@@ -220,6 +222,12 @@ export function renderProgress(
         body.push((canvas, y) => canvas.put(y, 3, label, DARK_GRAY));
       }
       const x = 3;
+      if (bench.status?.symbol === '–') {
+        body.push((canvas, y) =>
+          canvas.put(y, x, '– ' + bench.name + ' ✦ ' + bench.status!.message, GRAY, width - x)
+        );
+        continue;
+      }
       if (bench.running) focus = body.length;
       const done = file.blocks - blocksLeft(bench, file.blocks);
       const symbol = bench.error !== undefined ? '✗' : bench.running ? tick : done ? ' ' : '✦';

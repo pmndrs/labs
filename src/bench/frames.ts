@@ -1,4 +1,3 @@
-import { Unavailable } from './requirements.ts';
 import { frameMetricIssue } from '../frame-summary.ts';
 import { median, sampleStats } from '../stats.ts';
 import { GcObservation, GcScope } from './lib/gc.ts';
@@ -152,9 +151,7 @@ async function prepareScene<Input>(
     const { gl } = scene;
     const info = gl.getExtension('WEBGL_debug_renderer_info');
     profile.renderer = gl.getParameter(info?.UNMASKED_RENDERER_WEBGL ?? gl.RENDERER);
-    const timer = webglTimer(gl);
-    if (!timer && profile.metric === 'gpu')
-      throw new Unavailable('WebGL 2 GPU timing requires EXT_disjoint_timer_query_webgl2');
+    const timer = webglTimer(gl, profile.metric === 'gpu');
     return {
       step: scene.step.bind(scene),
       checkSize: (frame) => recordSize(frame, gl.drawingBufferWidth, gl.drawingBufferHeight),

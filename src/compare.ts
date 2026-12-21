@@ -395,8 +395,6 @@ function checkWorkload(
   const skip = (reason: string): SkippedBench => ({ kind: 'skipped', key, reason });
   if (run.duplicate || base.duplicate)
     return skip('Ambiguous benchmark identity ✦ duplicate case in ' + key.file);
-  if (base.runtime !== run.runtime)
-    return skip(`Benchmark runtime differs (${base.runtime} vs ${run.runtime})`);
   if (base.argsDigest === null || run.argsDigest === null)
     return skip('Cannot verify benchmark arguments');
   if (base.frames || run.frames) {
@@ -434,6 +432,8 @@ function compareTimings(
 ): BenchResult {
   const { key } = run;
   const skip = (reason: string): SkippedBench => ({ kind: 'skipped', key, reason });
+  if (base.runtime !== run.runtime)
+    return skip(`Benchmark runtime differs (${base.runtime} vs ${run.runtime})`);
   if (!base.frames && (!base.clock || !run.clock))
     return skip('Cannot verify the timing source ✦ record the benchmark again');
   if (base.clock !== run.clock) return skip('Cannot compare CPU and GPU timings');

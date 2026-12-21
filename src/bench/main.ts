@@ -53,7 +53,7 @@ export class B {
   _batch?: boolean;
   _gc = true;
   _gpu = false;
-  _requires: Requirement[] = [];
+  private _requires: Requirement[] = [];
   _frames?: FrameOptions<unknown>;
 
   flags: number = FLAGS;
@@ -151,11 +151,9 @@ export class B {
     for (const entry of this._cases()) yield entry.name;
   }
 
-  *_cases() {
+  private *_cases(): Generator<Trial['runs'][number]> {
     const args = Object.keys(this._args);
-    const kind = 0 === args.length ? 'static' : 1 === args.length ? 'args' : 'multi-args';
-
-    if (kind === 'static') {
+    if (!args.length) {
       yield { name: this._name, args: {} };
     } else {
       const offsets = Array.from<number>({ length: args.length }).fill(0);
@@ -225,9 +223,8 @@ export class B {
     };
 
     const runs: Trial['runs'] = [];
-    for (const entry of this._cases()) {
+    for (const run of this._cases()) {
       const index = runs.length;
-      const run: Trial['runs'][number] = entry;
       runs.push(run);
       if (only !== undefined && only !== index) continue;
       try {
