@@ -96,7 +96,7 @@ describe('memory diagnostics', () => {
             },
           };
           teardowns++;
-          return first;
+          return { snapshot: first };
         },
         {
           now: () => clock,

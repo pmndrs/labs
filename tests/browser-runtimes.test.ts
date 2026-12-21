@@ -70,7 +70,7 @@ describe.each([
             document.body.append(element);
             const result = yield async () => element.textContent.toUpperCase();
             assert.equal(result, state.get('text').toUpperCase());
-            return result;
+            return { snapshot: result };
           }).args('text', ['one', 'two']);
           bench('plain', () => document.body.tagName).gc(false);
         });

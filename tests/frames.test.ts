@@ -2,7 +2,7 @@ import { PassThrough } from 'node:stream';
 import type { ReadStream, WriteStream } from 'node:tty';
 import { stripVTControlCharacters } from 'node:util';
 import { describe, it, expect, expectTypeOf, vi } from 'vitest';
-import { bench, defineConfig, type FrameProfile } from '../src/index.ts';
+import { bench, ms, defineConfig, type FrameProfile, type StepBench } from '../src/index.ts';
 import { compare, comparisonExitCode } from '../src/compare.ts';
 import { compareJson, runJson } from '../src/cli/json.ts';
 import { comparisonSummary, renderCompareView } from '../src/cli/compare-view.ts';
@@ -56,17 +56,17 @@ function profile(data: SavedResult) {
 }
 describe('frame replay', () => {
   it('aligns counters and deferred readback with the measured inputs', async () => {
+    const scene: StepBench<number> = async function* () {
+      const times: number[] = [];
+      yield ({ index, input }) => {
+        times[index] = input * 2;
+        return { triangles: input };
+      };
+      const results = await Promise.resolve(Float64Array.from(times));
+      return { snapshot: times.length, measurements: { renderGpu: ms(results) } };
+    };
     const flight = bench
-      .frames<number>('flight', async function* () {
-        const times: number[] = [];
-        const replay = yield ({ index, input, record }) => {
-          record('triangles', 'count', input);
-          times[index] = input * 2;
-        };
-        const results = await Promise.resolve(times);
-        replay.record('renderGpu', 'ms', ({ frame }) => results[frame]);
-        return times.length;
-      })
+      .frames('flight', scene)
       .hz('uncapped')
       .warmup(2)
       .frames(3)
@@ -85,8 +85,8 @@ describe('frame replay', () => {
   it('rejects missing results instead of shifting samples to the previous frame', async () => {
     const flight = bench
       .frames('flight', function* () {
-        yield ({ index, record }) => {
-          if (index !== 1) record('renderGpu', 'ms', 2);
+        yield ({ index }) => {
+          if (index !== 1) return { renderGpu: ms(2) };
         };
       })
       .hz('uncapped')
@@ -94,6 +94,19 @@ describe('frame replay', () => {
       .frames(3)
       .metric('renderGpu');
     await expect(flight.run(true)).rejects.toThrow(/renderGpu once per measured sample/);
+  });
+
+  it('requires readback to cover the original step indices', async () => {
+    const flight = bench
+      .frames('flight', function* () {
+        yield () => {};
+        return { measurements: { renderGpu: ms([1, 2, 3]) } };
+      })
+      .hz('uncapped')
+      .warmup(2)
+      .frames(3)
+      .metric('renderGpu');
+    await expect(flight.run(true)).rejects.toThrow(/5 values including warmup for renderGpu/);
   });
 
   it('compares reported durations across replays with matching units', () => {
@@ -139,7 +152,7 @@ describe('frame replay', () => {
           return { drawCalls: frame, memoryBytes: 20 };
         };
         teardown++;
-        return position;
+        return { snapshot: position };
       })
       .hz('uncapped')
       .stepHz(100)

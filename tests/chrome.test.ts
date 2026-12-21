@@ -123,7 +123,7 @@ describe('Chrome benchmarks', () => {
             document.body.append(element);
             const text = yield () => element.textContent.toUpperCase();
             assert.equal(text, state.get('text').toUpperCase());
-            return { text };
+            return { snapshot: { text } };
           }).args('text', ['one', 'two']);
         });
         bench('filtered @other', () => { throw new Error('tag was not filtered'); });`,
@@ -179,7 +179,7 @@ describe('Chrome benchmarks', () => {
             return { memoryBytes: position };
           }
           yield gl ? { gl, step } : step;
-          return position;
+          return { snapshot: position };
         }).warmup(2).frames(5).input(i => i + 1);
         bench.frames('uncapped', function*(){
           yield () => {};
@@ -242,7 +242,7 @@ describe('Chrome benchmarks', () => {
         bench('buffer', function* () {
           let buffer = new Uint8Array(0);
           yield () => { buffer = new Uint8Array(65536); };
-          return buffer.byteLength;
+          return { snapshot: buffer.byteLength };
         }).batch(false).gc(false);`,
         { runtime: 'chrome', minSamples: 12 }
       );
@@ -323,7 +323,7 @@ describe('Chrome benchmarks', () => {
         `import { bench } from '@pmndrs/labs';
         bench('changed replay', function* () {
           const result = yield () => typeof globalThis.__LABS_GC_OBSERVER === 'function' ? 1 : 2;
-          return result;
+          return { snapshot: result };
         });`,
         { runtime: 'chrome' }
       );

@@ -342,7 +342,7 @@ describe('comparing checkouts through the CLI', () => {
       import { existsSync, writeFileSync } from 'node:fs';
       bench.frames('scene', function*(){
         yield () => {};
-        return 10;
+        return { snapshot: 10 };
       }).hz('uncapped').frames(2).warmup(0);`;
     writeFileSync(file, source);
     git('add', '.');
@@ -356,11 +356,11 @@ describe('comparing checkouts through the CLI', () => {
       writeFileSync(
         file,
         source.replace(
-          'return 10;',
+          'return { snapshot: 10 };',
           `
         const seen = existsSync('seen');
         writeFileSync('seen', '');
-        return seen ? ${next} : ${first};`
+        return { snapshot: seen ? ${next} : ${first} };`
         )
       );
     };
@@ -507,7 +507,7 @@ describe('comparing checkouts through the CLI', () => {
       bench.frames<number>('scene', function*(){
         let x=0
         yield ({input})=>{x+=input}
-        return x
+        return { snapshot: x }
       }).hz(120).frames(6).warmup(2).input(i=>i+1)`;
     writeFileSync(file, code);
     git('add', '.');

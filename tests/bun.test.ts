@@ -69,7 +69,7 @@ describe('Bun benchmarks', () => {
             const input: number = state.get('input');
             const result = yield async () => input + value;
             assert.equal(result, input + value);
-            return result;
+            return { snapshot: result };
           }).args('input', [1, 2]);
           bench('plain', () => Math.sqrt(value));
           bench('unobserved', function* () { yield () => value; }).gc(false);

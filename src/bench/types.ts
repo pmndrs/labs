@@ -1,12 +1,14 @@
 /// <reference lib="dom" />
 /// <reference types="@webgpu/types" />
+import type { Step, StepState, StepResult } from './measurements.ts';
+
 /**
  * Measurement decisions made once by a pilot block and replayed verbatim by
  * every later block, so all blocks of a bench do identical work.
  */
 export interface BlockPlan {
   clock?: 'cpu' | 'gpu';
-  reported?: { metric: string; warmup: number };
+  reported?: { metric: string; warmup: number; seed?: number; inputs?: string };
   batch: boolean;
   batch_samples: number;
   batch_unroll: number;
@@ -213,27 +215,21 @@ export interface BenchState {
 type CpuYield = (() => unknown) | ({ bench: (...args: any[]) => unknown } & Record<string, unknown>);
 export type GeneratorBench = (
   state: BenchState
-) => Generator<CpuYield, any, any> | AsyncGenerator<CpuYield, any, any>;
+) =>
+  | Generator<CpuYield, { snapshot: unknown } | void, any>
+  | AsyncGenerator<CpuYield, { snapshot: unknown } | void, any>;
 
 /** What a GPU bench's generator receives: the shared device and a shader cache buster. */
-export interface GpuState {
+export interface GpuState extends StepState {
   device: GPUDevice;
-  fresh: (code: string) => string;
-  get(name: string): any;
 }
 /** A compute or render pass timed by WebGPU timestamp queries. */
 export type GpuYield = import('./lib/gpu.ts').GpuPass<void, void> & Record<string, unknown>;
-export interface GpuOptions {
-  samples?: number;
-  warmup?: number;
-  metric?: string;
-}
-type GpuWork = GpuYield | ((sample: import('./measurements.ts').Sample) => void);
-export type GpuGeneratorBench = (
+export type GpuGeneratorBench<Input = unknown> = (
   state: GpuState
 ) =>
-  | Generator<GpuWork, unknown, import('./measurements.ts').Replay>
-  | AsyncGenerator<GpuWork, unknown, import('./measurements.ts').Replay>;
+  | Generator<GpuYield | Step<Input>, StepResult | void, void>
+  | AsyncGenerator<GpuYield | Step<Input>, StepResult | void, void>;
 
 export interface MeasureOptions {
   $frames?: import('./frames.ts').FrameOptions<unknown>;
