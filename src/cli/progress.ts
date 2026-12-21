@@ -56,7 +56,7 @@ interface FileProgress {
 
 export interface RunProgress {
   name: string;
-  runtime: Runtime;
+  runtime: Runtime | 'mixed';
   started: number;
   files: FileProgress[];
 }
@@ -146,14 +146,16 @@ const SPINNER = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏';
 function fileSummary(file: FileProgress): { symbol: string; color: string; detail: string } {
   if (file.error) return { symbol: '✗', color: RED, detail: 'crashed' };
   const failed = file.benches.filter((bench) => bench.status?.symbol === '✗').length;
+  const skipped = file.benches.filter((bench) => bench.status?.symbol === '–').length;
   const warned = file.benches.filter((bench) => bench.status?.symbol === '⚠').length;
   const count = `${file.benches.length} bench${file.benches.length === 1 ? '' : 'es'}`;
   const notes = [
     failed ? `${failed} failed` : '',
+    skipped ? `${skipped} skipped` : '',
     warned ? `${warned} warning${warned === 1 ? '' : 's'}` : '',
   ].filter(Boolean);
   return {
-    symbol: failed ? '✗' : warned ? '⚠' : '✓',
+    symbol: failed ? '✗' : warned ? '⚠' : skipped ? '–' : '✓',
     color: failed ? RED : warned ? YELLOW : GREEN,
     detail: [count, ...notes].join('  '),
   };

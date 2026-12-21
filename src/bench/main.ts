@@ -5,6 +5,7 @@ import { formatNs } from '../utils/units.ts';
 import { arch, colors, cpu, runtime, version } from './env.ts';
 import type { FrameOptions } from './frames.ts';
 import { measure } from './lib/measure.ts';
+import { checkRequirements, type Requirement, Unavailable } from './requirements.ts';
 import { _print, kind } from './lib/runtime.ts';
 import { renderReport, type RenderedCollection } from './render.ts';
 import {
@@ -13,7 +14,6 @@ import {
   type Collection,
   type Context,
   type GeneratorBench,
-  type Stats,
   type Trial,
   isAssertionError,
 } from './types.ts';
@@ -53,6 +53,7 @@ export class B {
   _batch?: boolean;
   _gc = true;
   _gpu = false;
+  _requires: Requirement[] = [];
   _frames?: FrameOptions<unknown>;
 
   flags: number = FLAGS;
@@ -73,6 +74,12 @@ export class B {
   /** Hand the generator a WebGPU device and let it yield passes timed on the GPU. */
   gpu(): this {
     return ((this._gpu = true), this);
+  }
+
+  /** Skip this benchmark when the selected runtime lacks a required capability. */
+  requires(...needs: Requirement[]): this {
+    this._requires.push(...needs);
+    return this;
   }
 
   /** Pin the sampling mode for every case of this benchmark. */
@@ -141,11 +148,15 @@ export class B {
   }
 
   *_names(): Generator<string> {
+    for (const entry of this._cases()) yield entry.name;
+  }
+
+  *_cases() {
     const args = Object.keys(this._args);
     const kind = 0 === args.length ? 'static' : 1 === args.length ? 'args' : 'multi-args';
 
     if (kind === 'static') {
-      yield this._name;
+      yield { name: this._name, args: {} };
     } else {
       const offsets = Array.from<number>({ length: args.length }).fill(0);
       const runs = args.reduce((len: number, name: string) => len * this._args[name].length, 1);
@@ -159,7 +170,7 @@ export class B {
           for (let oo = 0; oo < args.length; oo++)
             _name = _name.replaceAll(`\$${args[oo]}`, _args[args[oo]]);
 
-          yield _name;
+          yield { name: _name, args: _args };
         }
 
         let offset = 0;
@@ -213,88 +224,36 @@ export class B {
           })())),
     };
 
-    if (kind === 'static') {
-      let stats: Stats | undefined, error: unknown;
+    const runs: Trial['runs'] = [];
+    for (const entry of this._cases()) {
+      const index = runs.length;
+      const run: Trial['runs'][number] = entry;
+      runs.push(run);
+      if (only !== undefined && only !== index) continue;
       try {
-        stats = await measure(this.f!, { ...tune, ...planOverrides(plans?.[0]) });
+        if (this._requires.length)
+          await checkRequirements(this._requires, this._gpu || this._frames?.metric === 'gpu');
+        run.stats = await measure(this.f!, {
+          ...tune,
+          ...(kind === 'static' ? {} : { args: run.args }),
+          ...planOverrides(plans?.[index]),
+        });
       } catch (err) {
-        error = err;
-        if (thrw) throw err;
+        if (err instanceof Unavailable) run.skipped = err.message;
+        else if (thrw) throw err;
+        else run.error = err;
       }
-
-      return {
-        kind,
-        args: this._args,
-        alias: this._name,
-        group: this._group,
-        gcMode,
-        baseline: !!(this.flags & flags.baseline),
-
-        runs: [
-          {
-            stats,
-            error,
-            args: {},
-            name: this._name,
-          },
-        ],
-
-        style: {
-          highlight: this._highlight,
-          compact: !!(this.flags & flags.compact),
-        },
-      } as Trial;
-    } else {
-      const offsets = Array.from({ length: args.length }, () => 0);
-      const runCount = args.reduce((len: number, name: string) => len * this._args[name].length, 1);
-      const runs: any[] = Array.from({ length: runCount });
-
-      for (let o = 0; o < runs.length; o++) {
-        {
-          let stats: Stats | undefined, error: unknown;
-          const _args: Record<string, any> = {};
-          let _name = this._name;
-          for (let oo = 0; oo < args.length; oo++)
-            _args[args[oo]] = this._args[args[oo]][offsets[oo]];
-          for (let oo = 0; oo < args.length; oo++)
-            _name = _name.replaceAll(`\$${args[oo]}`, _args[args[oo]]);
-          try {
-            if (only === undefined || only === o)
-              stats = await measure(this.f!, { ...tune, args: _args, ...planOverrides(plans?.[o]) });
-          } catch (err) {
-            error = err;
-            if (thrw) throw err;
-          }
-
-          runs[o] = {
-            stats,
-            error,
-            args: _args,
-            name: _name,
-          };
-        }
-
-        let offset = 0;
-        do {
-          offsets[offset] = (1 + offsets[offset]) % this._args[args[offset]].length;
-        } while (0 === offsets[offset++] && offset < args.length);
-      }
-
-      return {
-        runs,
-        kind,
-        args: this._args,
-        alias: this._name,
-        group: this._group,
-        gcMode,
-        baseline: !!(this.flags & flags.baseline),
-
-        style: {
-          highlight: this._highlight,
-          compact: !!(this.flags & flags.compact),
-        },
-      } as Trial;
     }
+    return {
+      runs,
+      kind,
+      args: this._args,
+      alias: this._name,
+      group: this._group,
+      gcMode,
+      baseline: !!(this.flags & flags.baseline),
+      style: { highlight: this._highlight, compact: !!(this.flags & flags.compact) },
+    };
   }
 }
 
@@ -644,7 +603,8 @@ const formats = {
 
       for (const trial of trials) {
         for (const run of trial.runs) {
-          if (run.error)
+          if (run.skipped) print(`| ${run.name.padEnd(name_len)} | skipped: ${run.skipped} |`);
+          else if (run.error)
             print(
               `| ${run.name.padEnd(name_len)} | ${isAssertionError(run.error) ? 'failed' : 'error'}: ${(run.error as any).message ?? run.error} |`
             );

@@ -9,6 +9,8 @@ export interface LabsConfig {
   nodeFlags: string[];
   /** Runtime used to execute benchmark blocks. @default "node" */
   runtime?: Runtime;
+  /** Assign files to runtimes before import. The first matching glob under benchDir wins. */
+  environments?: Record<string, Runtime>;
   chrome?: {
     executablePath?: string;
     headless?: boolean;

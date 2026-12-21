@@ -2,6 +2,7 @@ import type { FrameBench } from './bench/frames.ts';
 import { B, FrameTrial, bench as _bench, group as _group, registerTrial } from './bench/index.ts';
 import type { GeneratorBench, GpuGeneratorBench } from './bench/types.ts';
 
+export type { Requirement } from './bench/requirements.ts';
 export type { Frame, FrameBench, FrameTrace, FrameProfile } from './bench/frames.ts';
 export { assert, AssertionError } from './assert.ts';
 export { defineConfig } from './config.ts';

@@ -374,7 +374,7 @@ function mergeCase(parts: CaseBlock[]): Run {
   const { run } = parts[0];
   const stats: Stats[] = [];
   for (const { run: block } of parts) {
-    if (block.error !== undefined) return block;
+    if (block.skipped || block.error !== undefined) return block;
     if (!block.stats)
       return {
         ...run,

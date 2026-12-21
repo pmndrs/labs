@@ -436,6 +436,21 @@ bench('sum of squares', function* () {
 })
 ```
 
+### Mixed runtimes
+
+Route files before import in `labs.config.ts`. The first matching glob relative to `benchDir` wins. Other files use the default runtime.
+
+```ts
+export default defineConfig({
+  benchDir: 'bench',
+  environments: { '**/*.browser.bench.ts': 'chrome' },
+})
+```
+
+Run both with `npx labs`, or select one with `npx labs --runtime chrome`.
+
+Use `bench.frames('flight', fly).requires('browser', 'webgl2').metric('gpu')` to skip a case before setup if WebGL 2 or GPU timing is unavailable. Requirements include `node`, `bun`, `browser`, `webgl2` and `webgpu`. Labs reports the reason for each skip and keeps incomplete runs out of automatic baselines.
+
 ### Configuration
 
 Set these options with `defineConfig` in `labs.config.ts`. Only `benchDir` is required.
@@ -445,7 +460,8 @@ Set these options with `defineConfig` in `labs.config.ts`. Only `benchDir` is re
 | `benchDir`          | Required        | Directory containing benchmarks, relative to the config file.                                    |
 | `benchMatch`        | `**/*.bench.ts` | Glob used to discover benchmark files.                                                           |
 | `resultsDir`        | `.labs`         | Directory for saved results, relative to the config file.                                        |
-| `runtime`           | `node`          | Choose `node`, `bun`, `chrome`, `firefox`, or `webkit`. Override with `--runtime`.               |
+| `runtime`           | `node`          | Default to `node`, `bun`, `chrome`, `firefox`, or `webkit`. Override with `--runtime`.           |
+| `environments`      | Unset           | Map benchmark file globs to runtimes. With routes, `--runtime` filters files.                    |
 | `blocks`            | `8`             | Fresh processes per benchmark. Override with `--blocks`.                                         |
 | `blockTime`         | `0.2`           | Seconds of timed work to target in the first block. Later blocks repeat its sample count.        |
 | `minSamples`        | `20`            | Minimum samples per block.                                                                       |

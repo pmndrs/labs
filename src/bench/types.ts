@@ -271,6 +271,7 @@ export type Color =
   'red' | 'cyan' | 'blue' | 'green' | 'yellow' | 'magenta' | 'gray' | 'white' | 'black';
 
 export interface Run {
+  skipped?: string;
   stats?: Stats;
   inspection?: Inspection;
   error?: unknown;

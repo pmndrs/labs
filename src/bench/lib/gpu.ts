@@ -1,5 +1,6 @@
 /// <reference types="@webgpu/types" />
 
+import { Unavailable } from '../requirements.ts';
 import { now } from './runtime.ts';
 
 let shared: Promise<GPUDevice> | undefined;
@@ -9,10 +10,12 @@ export function gpuDevice(): Promise<GPUDevice> {
   return (shared ??= (async () => {
     const adapter = await (globalThis as any).navigator?.gpu?.requestAdapter();
     if (!adapter) {
-      throw new Error('WebGPU is unavailable here. GPU benches run with --runtime chrome or webkit.');
+      throw new Unavailable(
+        'WebGPU is unavailable here. GPU benches run with --runtime chrome or webkit.'
+      );
     }
     if (!adapter.features.has('timestamp-query')) {
-      throw new Error('This WebGPU adapter has no timestamp queries, which GPU timing needs.');
+      throw new Unavailable('This WebGPU adapter has no timestamp queries, which GPU timing needs.');
     }
     return adapter.requestDevice({ requiredFeatures: ['timestamp-query'] });
   })());

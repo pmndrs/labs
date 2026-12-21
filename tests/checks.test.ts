@@ -278,6 +278,22 @@ function captureReport(result: ReturnType<typeof compare>): string[] {
 }
 
 describe('comparing outputs', () => {
+  it('keeps missing capabilities and changes of runtime out of timing verdicts', () => {
+    const base = syntheticResult('baseline');
+    const run = syntheticResult('candidate');
+    run.hardware.runtime = 'mixed';
+    run.files[0].context = { runtime: 'chrome', arch: 'test', cpu: { name: 'test-cpu', freq: 4 } };
+    expect(compare(base, run, CONFIG).benches[0]).toMatchObject({
+      kind: 'skipped',
+      reason: expect.stringContaining('node vs chrome'),
+    });
+    run.files[0].benchmarks[0].runs[0] = { name: 'unit', args: {}, skipped: 'WebGPU is unavailable' };
+    expect(compare(base, run, CONFIG).benches[0]).toMatchObject({
+      kind: 'skipped',
+      reason: expect.stringContaining('WebGPU is unavailable'),
+    });
+  });
+
   it('overrides the speed verdict when snapshots differ', () => {
     const result = compare(
       syntheticResult('a', { snapshot: 'aaaaaaaaaaaaaaaa' }),

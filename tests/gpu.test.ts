@@ -255,12 +255,13 @@ describe('GPU benches', () => {
     }
   );
 
-  it('explains that GPU benches need a browser runtime', { timeout: 60_000 }, () => {
+  it('skips GPU benches when WebGPU is unavailable', { timeout: 60_000 }, () => {
     const output = setup('node');
+    expect(output.status, output.stderr).toBe(0);
     const benches = JSON.parse(output.stdout).benches;
     expect(benches).toHaveLength(4);
     for (const bench of benches) {
-      expect(bench.status).toBe('failed');
+      expect(bench.status).toBe('skipped');
       expect(bench.message).toContain('WebGPU');
     }
   });

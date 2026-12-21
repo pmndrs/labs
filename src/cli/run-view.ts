@@ -54,6 +54,7 @@ export function runStatus(
   symbol: string;
   problem?:
     | 'failed'
+    | 'skipped'
     | 'unmeasured'
     | 'optimized-out'
     | 'nondeterministic'
@@ -85,6 +86,7 @@ export function runStatus(
       advice: '',
     };
   }
+  if (run.skipped) return { symbol: '–', problem: 'skipped', message: run.skipped, advice: '' };
   const stats = run.stats;
   if (!stats)
     return {
@@ -168,7 +170,7 @@ function entries(result: SavedResult, config: LabsConfig): RunEntry[] {
           run,
           gcMode: trial.gcMode,
           symbol,
-          color: symbol === '✗' ? RED : symbol === '⚠' ? YELLOW : GREEN,
+          color: symbol === '–' ? GRAY : symbol === '✗' ? RED : symbol === '⚠' ? YELLOW : GREEN,
           message: summary,
           advice,
         };
@@ -590,8 +592,10 @@ export function renderRunView(
   const warnings = benches.filter((bench) => bench.symbol === '⚠').length;
   const failed = benches.filter((bench) => bench.run.error !== undefined).length;
   const complete = benches.filter((bench) => bench.run.stats && bench.run.error === undefined).length;
+  const skipped = benches.filter((bench) => bench.run.skipped).length;
   const counts = [
     [`${complete} complete`, GREEN],
+    ...(skipped ? [[`${skipped} skipped`, GRAY]] : []),
     ...(warnings ? [[`${warnings} warning${warnings === 1 ? '' : 's'}`, YELLOW]] : []),
     ...(failed ? [[`${failed} failed`, RED]] : []),
   ];

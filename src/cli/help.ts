@@ -24,7 +24,7 @@ Options
   -c, --compare                 Compare the saved result against the baseline
       --quick                   Record one block without setting a baseline
       --blocks <n>              Fresh process blocks per bench
-      --runtime <name>          node, chrome, firefox, webkit, or bun
+      --runtime <name>          Run only this runtime (node, chrome, firefox, webkit, bun)
       --against <rev|dir>       Run that tree interleaved with the working tree and compare
       --candidate <rev|dir>     Measure that tree instead of the working checkout
   -l, --last                    Replay the last compared pair, compare only
