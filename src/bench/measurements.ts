@@ -30,21 +30,21 @@ export interface StepResult {
 }
 
 export type Step<Input> = (sample: Sample<Input>) => Row | void;
-export type StepYield<Input> =
-  | Step<Input>
-  | {
-      input?: (context: InputContext) => Input;
-      step: Step<Input>;
-    };
+type InputFactory<Input> = (context: InputContext) => Input;
+export type StepDefinition<Input, Work, Bare = Work> =
+  | Bare
+  | ({ step: Work } & (undefined extends Input
+      ? { input?: InputFactory<Input> }
+      : { input: InputFactory<Input> }));
+export type StepYield<Input> = StepDefinition<Input, Step<Input>, Step<undefined>>;
 export interface StepState extends BenchState {
   seed: number;
   random: () => number;
 }
-export type StepBench<Input = unknown> = (
-  state: StepState
-) =>
-  | Generator<StepYield<Input>, StepResult | void, void>
-  | AsyncGenerator<StepYield<Input>, StepResult | void, void>;
+export type StepGenerator<Yield, State = StepState> = (
+  state: State
+) => Generator<Yield, StepResult | void, void> | AsyncGenerator<Yield, StepResult | void, void>;
+export type StepBench<Input = unknown> = StepGenerator<StepYield<Input>>;
 
 export type Resume = () => Promise<{ snapshot?: Snapshot; measurements?: Columns }>;
 
@@ -134,6 +134,13 @@ export function planSteps({ samples = 180, warmup = 60, seed = 1, metric }: Step
   return { state: { seed, random: randomSource(seed) }, samples, warmup, metric, prepare };
 }
 
+export function assertSynchronous(value: unknown) {
+  if (typeof (value as PromiseLike<unknown>)?.then === 'function') {
+    void Promise.resolve(value).catch(() => {});
+    throw new TypeError('Frame and GPU steps must be synchronous');
+  }
+}
+
 /** Rows and columns share the original step index. Only measured values enter the trace. */
 export function collectMeasurements(samples: number, warmup: number) {
   const data: Measurements = Object.create(null);
@@ -161,10 +168,7 @@ export function collectMeasurements(samples: number, warmup: number) {
   }
   function add(index: number, row: Row | void) {
     if (row === undefined) return;
-    if (row && 'then' in Object(row)) {
-      void Promise.resolve(row).catch(() => {});
-      throw new TypeError('Frame and GPU steps must be synchronous');
-    }
+    assertSynchronous(row);
     if (!row || typeof row !== 'object' || Array.isArray(row))
       throw new TypeError('Expected a measurement row or no return value');
     if (index < warmup) return;

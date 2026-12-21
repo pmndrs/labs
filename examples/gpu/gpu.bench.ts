@@ -1,4 +1,4 @@
-import { bench, group } from '../../src/index.ts';
+import { bench, group, webgpu } from '../../src/index.ts';
 
 // A blur-like pass over 1M floats. The loop count sets how much the GPU works per element.
 const blur = (taps: number) => `
@@ -25,13 +25,11 @@ group('blur', () => {
   for (const taps of [16, 64]) {
     bench.gpu(`dispatch ${taps} taps`, function* ({ device }) {
       const { pipeline, bind } = build(device, blur(taps));
-      yield {
-        compute: (pass) => {
-          pass.setPipeline(pipeline);
-          pass.setBindGroup(0, bind);
-          pass.dispatchWorkgroups(4096);
-        },
-      };
+      yield webgpu.compute((pass) => {
+        pass.setPipeline(pipeline);
+        pass.setBindGroup(0, bind);
+        pass.dispatchWorkgroups(4096);
+      });
     });
   }
 
@@ -39,14 +37,12 @@ group('blur', () => {
   // the kind of leak the vram growth column exists to show
   bench.gpu('dispatch leaking scratch', function* ({ device }) {
     const { pipeline, bind } = build(device, blur(16));
-    yield {
-      compute: (pass) => {
-        device.createBuffer({ size: 65536, usage: GPUBufferUsage.STORAGE });
-        pass.setPipeline(pipeline);
-        pass.setBindGroup(0, bind);
-        pass.dispatchWorkgroups(4096);
-      },
-    };
+    yield webgpu.compute((pass) => {
+      device.createBuffer({ size: 65536, usage: GPUBufferUsage.STORAGE });
+      pass.setPipeline(pipeline);
+      pass.setBindGroup(0, bind);
+      pass.dispatchWorkgroups(4096);
+    });
   });
 
   // CPU time to encode the dispatch into a command buffer. Nothing here
@@ -101,12 +97,12 @@ group('triangle', () => {
       usage: GPUTextureUsage.RENDER_ATTACHMENT,
     });
     const view = target.createView();
-    yield {
-      render: { colorAttachments: [{ view, loadOp: 'clear', storeOp: 'store' }] },
-      draw: (pass) => {
+    yield webgpu.render(
+      { colorAttachments: [{ view, loadOp: 'clear', storeOp: 'store' }] },
+      (pass) => {
         pass.setPipeline(pipeline);
         pass.draw(3);
-      },
-    };
+      }
+    );
   });
 });

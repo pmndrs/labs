@@ -3,10 +3,9 @@ import {
   measurementSchema,
   collectMeasurements,
   planSteps,
-  type InputContext,
+  type StepDefinition,
   type StepOptions,
-  type StepState,
-  type StepResult,
+  type StepGenerator,
   type Row,
   type Resume,
   type Measurements,
@@ -15,7 +14,7 @@ import {
 import { frameMetricIssue } from '../frame-summary.ts';
 import { median, sampleStats } from '../stats.ts';
 import { GcObservation, GcScope } from './lib/gc.ts';
-import { recordPass, webglTimer, type GpuPass, type gpuScope } from './lib/gpu.ts';
+import { prepareGpuFrame, type NativeFrame, type PreparedFrame, type gpuScope } from './lib/gpu.ts';
 import { calibrateFrameRate, runFrameLoop } from './lib/frame-loop.ts';
 import { clockWarning } from './lib/clock.ts';
 import { now as runtimeNow } from './lib/runtime.ts';
@@ -34,18 +33,11 @@ export interface Frame<Input = unknown> extends Sample<Input> {
   readonly delta: number;
 }
 
-type Counters = Row | void;
-type Step<Input> = (frame: Frame<Input>) => Counters;
-type Scene<Input = unknown> =
-  | Step<Input>
-  | ({ input?: (context: InputContext) => Input } & (
-      { step: Step<Input>; gl?: WebGL2RenderingContext } | GpuPass<Frame<Input>, Counters>
-    ));
-export type FrameBench<Input = unknown> = (
-  state: StepState
-) =>
-  | Generator<Scene<Input>, StepResult | void, void>
-  | AsyncGenerator<Scene<Input>, StepResult | void, void>;
+type Step<Input> = ((frame: Frame<Input>) => Row | void) | NativeFrame<Input>;
+type Scene<Input> = StepDefinition<Input, Step<Input> | NativeFrame, Step<undefined>> & {
+  gl?: never;
+};
+export type FrameBench<Input = unknown> = StepGenerator<Scene<Input>>;
 
 export interface FrameTrace {
   measurements?: Measurements;
@@ -119,73 +111,20 @@ export function rejectUncappedGpu(): never {
   );
 }
 
-async function prepareScene(
-  scene: Scene,
-  profile: FrameProfile,
-  gpu: ReturnType<typeof gpuScope>
-): Promise<{
-  step(frame: Frame, index: number): Counters;
-  checkSize?(frame: number): void;
-  begin?(): void;
-  end?(): void;
-  read?(): Promise<number[] | undefined>;
-  dispose?(): void;
-}> {
-  if (typeof scene === 'function') return { step: scene };
-  if ('step' in scene && !scene.gl) return { step: scene.step };
-  if (profile.loop === 'uncapped') rejectUncappedGpu();
-  function recordSize(frame: number, width: number, height: number) {
-    const sizes = (profile.renderSizes ??= []);
-    const last = sizes.at(-1);
-    if (!last || last[1] !== width || last[2] !== height) sizes.push([frame, width, height]);
-  }
-  if ('step' in scene && scene.gl) {
-    const { gl } = scene;
-    const info = gl.getExtension('WEBGL_debug_renderer_info');
-    profile.renderer = gl.getParameter(info?.UNMASKED_RENDERER_WEBGL ?? gl.RENDERER);
-    const timer = webglTimer(gl, profile.metric === 'gpu');
-    return {
-      step: scene.step.bind(scene),
-      checkSize: (frame) => recordSize(frame, gl.drawingBufferWidth, gl.drawingBufferHeight),
-      ...timer,
-      async read() {
-        const values = await timer?.read();
-        if (gl.isContextLost()) throw new Error('WebGL context lost during frame benchmark');
-        return values;
-      },
-    };
-  }
-  if (!('compute' in scene || 'render' in scene))
-    throw new TypeError('Expected a frame step or GPU pass');
-  const device = await gpu.get();
-  profile.renderer =
-    'WebGPU ' +
-    [device.adapterInfo?.vendor, device.adapterInfo?.architecture].filter(Boolean).join(' ');
-  let target: GPUTextureView | GPUTexture;
-  const pass = recordPass(device, scene, profile.frames, (view) => {
-    target = view;
-  });
-  if ('compute' in scene) return pass;
-  return {
-    ...pass,
-    checkSize(frame) {
-      const size = gpu.renderSize(target);
-      recordSize(frame, size.width, size.height);
-    },
-  };
-}
-
 export async function captureFrames(
   { profile, idleHz, plan }: Awaited<ReturnType<typeof planFrames>>,
-  scene: Scene,
+  scene: StepDefinition<unknown, Step<unknown>>,
   options: MeasureOptions,
   gpu: ReturnType<typeof gpuScope>,
   resume: Resume
 ): Promise<Stats> {
   const { frames, warmup, hz } = profile;
-  const { steps: samples, inputs } = plan.prepare(
-    typeof scene === 'function' ? undefined : scene.input
-  );
+  if (scene && typeof scene === 'object' && 'gl' in scene)
+    throw new TypeError('Wrap the frame step with webgl(gl, draw) to measure WebGL');
+  const { input, step } =
+    scene && typeof scene === 'object' && 'step' in scene ? scene : { step: scene, input: undefined };
+  if (typeof step !== 'function' && profile.loop === 'uncapped') rejectUncappedGpu();
+  const { steps: samples, inputs } = plan.prepare(input);
   if (inputs) profile.inputs = inputs;
   const delta = 1000 / hz;
   const steps = samples.map(({ index, progress, input }) => ({
@@ -200,7 +139,8 @@ export async function captureFrames(
   const now = options.now ?? runtimeNow;
   const observer = options.sample_gc ? await GcObservation.create() : undefined;
   const observation = new GcScope(observer);
-  const prepared = await prepareScene(scene, profile, gpu);
+  const prepared: PreparedFrame =
+    typeof step === 'function' ? { step } : await prepareGpuFrame(step, profile, gpu);
   const starts = new Float64Array(frames + 1);
   const work = new Float64Array(frames);
   const trace: FrameTrace = { intervalMs: [], workMs: [] };

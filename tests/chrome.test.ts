@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { build } from 'tsdown';
 import { afterEach, describe, expect, it } from 'vitest';
 import { toSnapshot } from '../src/bench/lib/snapshot.ts';
 import { loadResult } from '../src/store.ts';
@@ -163,10 +164,11 @@ describe('Chrome benchmarks', () => {
   );
 
   it.skipIf(!executablePath)(
-    'records one animation replay with warmup and the last frame in quick mode',
+    'replays a separately bundled WebGL recipe with warmup in quick mode',
     { timeout: 60_000 },
-    () => {
+    async () => {
       setup(`import { bench } from '@pmndrs/labs';
+        import { webgl } from './vendor/recipes.js';
         bench.frames('scene', { warmup: 2, samples: 5 }, function* () {
           const gl = document.createElement('canvas').getContext('webgl2');
           let position = 0;
@@ -178,12 +180,21 @@ describe('Chrome benchmarks', () => {
             }
             return { memoryBytes: position };
           }
-          yield { gl, input: ({index}) => index + 1, step };
+          yield { input: ({index}) => index + 1, step: gl ? webgl(gl, step) : step };
           return { snapshot: position };
         });
         bench.frames('uncapped', { hz: 'uncapped', warmup: 0, samples: 4 }, function*(){
           yield () => {};
         });`);
+      await build({
+        config: false,
+        entry: { recipes: join(import.meta.dirname, '../src/index.ts') },
+        outDir: join(project, 'vendor'),
+        platform: 'browser',
+        deps: { alwaysBundle: [/.*/] },
+        dts: false,
+        logLevel: 'silent',
+      });
       const output = run('--runtime', 'chrome', '--quick');
       expect(output.status, output.stderr).toBe(0);
       const [{ frames }, uncapped] = JSON.parse(output.stdout).benches;

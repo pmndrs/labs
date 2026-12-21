@@ -3,7 +3,8 @@ import {
   milliseconds,
   collectMeasurements,
   planSteps,
-  type StepYield,
+  type Step,
+  type StepDefinition,
   type StepResult,
   type Resume,
 } from '../measurements.ts';
@@ -127,7 +128,7 @@ async function resumeGenerator(g: Generator | AsyncGenerator, first?: unknown, s
 
 /** A renderer owns submission and resolves its timestamps after the last sample. */
 async function reportedGpu(
-  work: StepYield<unknown>,
+  work: StepDefinition<unknown, Step<unknown>>,
   plan: ReturnType<typeof planSteps>,
   options: MeasureOptions,
   resume: Resume
@@ -217,22 +218,21 @@ async function benchGenerator(gen: (...args: any[]) => any, opts: any = {}): Pro
           : 'Custom timers are unsupported. Yield the function to measure.'
       );
     if (device && meter) {
-      if (!n.done && (typeof work === 'function' || typeof work?.step === 'function')) {
+      if (n.done) throw new TypeError('Expected a GPU step');
+      const step = work?.step ?? work;
+      if (typeof step === 'function') {
         meter.stop();
         return await reportedGpu(work, plan, samplingOptions(opts), resume);
       }
+      if (work?.input !== undefined)
+        throw new TypeError('Use bench.frames to supply an input to each WebGPU pass');
       if (
         ['samples', 'warmup', 'seed', 'metric'].some((key) => opts.$gpuOptions?.[key] !== undefined)
       )
-        throw new TypeError('Yield a step to configure reported GPU measurements');
-      if (
-        n.done ||
-        !(typeof work?.compute === 'function' || (work?.render && typeof work.draw === 'function'))
-      )
-        throw new TypeError('expected a GPU bench to yield { compute } or { render, draw }');
+        throw new TypeError('Yield a function to configure reported GPU measurements');
 
       const resident = meter.bytes();
-      const pass = gpuPass(device, work);
+      const pass = gpuPass(device, step);
       const harness = meter.bytes() - resident;
       let stats: Stats;
       try {

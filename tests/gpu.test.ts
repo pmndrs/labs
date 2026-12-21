@@ -15,7 +15,7 @@ const chrome = [
 ].find((path) => path && existsSync(path));
 
 // A compute dispatch over 1M floats timed on the GPU, with its encode and compile as CPU benches
-const source = `import { bench } from '@pmndrs/labs';
+const source = `import { bench, webgpu } from '@pmndrs/labs';
 const code = \`@group(0) @binding(0) var<storage, read_write> data: array<f32>;
   @compute @workgroup_size(256) fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     var v = data[id.x] + 1.0;
@@ -31,11 +31,11 @@ function build(device) {
 }
 bench.gpu('dispatch', function* ({ device }) {
   const { pipeline, bind } = build(device);
-  yield { compute: (pass) => {
+  yield webgpu.compute((pass) => {
     pass.setPipeline(pipeline);
     pass.setBindGroup(0, bind);
     pass.dispatchWorkgroups(4096);
-  } };
+  });
 });
 bench('encode', async function* ({ gpu }) {
   const device = await gpu;
@@ -52,12 +52,12 @@ bench('encode', async function* ({ gpu }) {
 });
 bench.gpu('alloc', function* ({ device }) {
   const { pipeline, bind } = build(device);
-  yield { compute: (pass) => {
+  yield webgpu.compute((pass) => {
     device.createBuffer({ size: 65536, usage: GPUBufferUsage.STORAGE });
     pass.setPipeline(pipeline);
     pass.setBindGroup(0, bind);
     pass.dispatchWorkgroups(4096);
-  } };
+  });
 });
 bench('compile', async function* ({ gpu, fresh }) {
   const device = await gpu;
@@ -108,7 +108,7 @@ describe('GPU benches', () => {
       const output = setup(
         runtime,
         { ...extra, blocks: 2 },
-        `import { bench } from '@pmndrs/labs';
+        `import { bench, webgpu } from '@pmndrs/labs';
         async function* canvasScene({gpu}) {
           const device = await gpu;
           const canvas = document.createElement('canvas');
@@ -118,22 +118,18 @@ describe('GPU benches', () => {
           const context = canvas.getContext('webgpu');
           context.configure({ device, format: navigator.gpu.getPreferredCanvasFormat() });
           const drawn = [];
-          yield {
-            render({frame}) {
-              if (frame === 4) canvas.width = 256;
-              drawn.push(frame);
-              const view = context.getCurrentTexture().createView();
-              return { colorAttachments: [{ view, loadOp: 'clear', storeOp: 'store' }] };
-            },
-            draw() {}
-          };
+          yield webgpu.render(({frame}) => {
+            if (frame === 4) canvas.width = 256;
+            const view = context.getCurrentTexture().createView();
+            return { colorAttachments: [{ view, loadOp: 'clear', storeOp: 'store' }] };
+          }, (pass, {frame}) => { drawn.push(frame) });
           return { snapshot: drawn };
         }
         bench.frames('canvas', { samples: 5, warmup: 2, metric: 'gpu' }, canvasScene);
         bench.frames('uncapped', { hz: 'uncapped' }, canvasScene);
         bench.frames('invalid', { samples: 2, warmup: 0, metric: 'gpu' }, async function* ({gpu}) {
           await gpu;
-          yield { compute(pass) { pass.dispatchWorkgroups(1) } };
+          yield webgpu.compute(pass => pass.dispatchWorkgroups(1));
         });`
       );
       expect(output.status, output.stderr || output.error?.message).toBe(1);
@@ -169,13 +165,13 @@ describe('GPU benches', () => {
         bench.frames('flight', { samples: 8, warmup: 3, metric: 'gpu' }, async function* ({gpu}) {
           const { pipeline, bind } = build(await gpu);
           let steps = 0;
-          yield { input: ({index}) => index + 1, compute(pass, {input}) {
+          yield { input: ({index}) => index + 1, step: webgpu.compute((pass, {input}) => {
             steps++;
             pass.setPipeline(pipeline);
             pass.setBindGroup(0, bind);
             pass.dispatchWorkgroups(4096);
             return { memoryBytes: input };
-          } };
+          }) };
           return { snapshot: steps };
         });`
       );
@@ -274,21 +270,27 @@ describe('GPU benches', () => {
   );
 
   it.each(runtimes)(
-    'rejects unlabelled custom GPU timers in %s',
+    'rejects unlabelled timers and asynchronous GPU passes in %s',
     { timeout: 120_000 },
     (runtime, _, extra) => {
       const output = setup(
         runtime,
         { ...extra, blocks: 2 },
-        `import { bench } from '@pmndrs/labs';
+        `import { bench, webgpu } from '@pmndrs/labs';
         bench.gpu('custom', function* () {
           yield { time: async () => 100000 };
+        });
+        bench.gpu('async', function* () {
+          yield webgpu.compute(async () => {});
         });`
       );
       expect(output.status, output.stderr || output.error?.message).toBe(1);
-      expect(JSON.parse(output.stdout).benches[0].message).toContain(
-        'Yield a compute or render pass'
-      );
+      const [custom, asyncPass] = JSON.parse(output.stdout).benches;
+      expect(custom.message).toContain('Yield a compute or render pass');
+      expect(asyncPass).toMatchObject({
+        status: 'failed',
+        message: expect.stringContaining('must be synchronous'),
+      });
     }
   );
 

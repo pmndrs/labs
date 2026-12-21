@@ -1,6 +1,6 @@
 /// <reference lib="dom" />
 /// <reference types="@webgpu/types" />
-import type { StepYield, StepState, StepResult } from './measurements.ts';
+import type { StepYield, StepState, StepGenerator } from './measurements.ts';
 
 /**
  * Measurement decisions made once by a pilot block and replayed verbatim by
@@ -236,12 +236,12 @@ export interface GpuState extends StepState {
   device: GPUDevice;
 }
 /** A compute or render pass timed by WebGPU timestamp queries. */
-export type GpuYield = import('./lib/gpu.ts').GpuPass<void, void>;
-export type GpuGeneratorBench<Input = unknown> = (
-  state: GpuState
-) =>
-  | Generator<GpuYield | StepYield<Input>, StepResult | void, void>
-  | AsyncGenerator<GpuYield | StepYield<Input>, StepResult | void, void>;
+type NativePass = import('./lib/gpu.ts').GpuPass<undefined>;
+export type NativeGpuBench = StepGenerator<
+  NativePass | { step: NativePass; input?: never },
+  GpuState
+>;
+export type ReportedGpuBench<Input = unknown> = StepGenerator<StepYield<Input>, GpuState>;
 
 export interface MeasureOptions {
   $frames?: import('./frames.ts').FrameOptions;
