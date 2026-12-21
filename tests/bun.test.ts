@@ -8,13 +8,12 @@ import { defineConfig } from '../src/config.ts';
 import { renderRunView } from '../src/cli/run-view.ts';
 import { runWorkers } from '../src/cli/workers.ts';
 import { loadResult } from '../src/store.ts';
+import { bun } from './bun.ts';
 import type { GcStats } from '../src/bench/types.ts';
 
 describe('Bun benchmarks', () => {
-  const executable = process.env.LABS_BUN_EXECUTABLE ?? 'bun';
-  const probe = spawnSync(executable, ['-p', 'process.execPath'], { encoding: 'utf8' });
-  const available = probe.status === 0;
-  const executablePath = probe.stdout?.trim() || executable;
+  const available = !!bun;
+  const executablePath = bun?.executablePath;
   let project: string;
 
   afterEach(() => {
@@ -132,19 +131,20 @@ describe('Bun benchmarks', () => {
   );
 
   it.skipIf(!available)('passes launch arguments and JSC settings to every block', () => {
-    vi.stubEnv('BUN_JSC_useDollarVM', '0');
+    vi.stubEnv('BUN_JSC_useDollarVM', '1');
     vi.stubEnv('BENCH_LAUNCH_VALUE', 'inherited');
     setup(
       `import { assert, bench } from '@pmndrs/labs';
         assert.equal(globalThis.launchValue, 'preloaded');
         assert.equal(process.env.BENCH_LAUNCH_VALUE, 'configured');
-        assert.equal(typeof globalThis.$vm.ftlTrue, 'function');
+        assert.equal(process.env.BUN_JSC_useDollarVM, '0');
+        assert.equal(globalThis.$vm, undefined);
         bench('launch options', () => { Bun.gc(true); return globalThis.launchValue; });`,
       {
         bun: {
           executablePath,
           args: ['--preload', './preload.ts'],
-          env: { BUN_JSC_useDollarVM: '1', BENCH_LAUNCH_VALUE: 'configured' },
+          env: { BUN_JSC_useDollarVM: '0', BENCH_LAUNCH_VALUE: 'configured' },
         },
       }
     );

@@ -39,10 +39,7 @@ export const never_optimize: (f: (...args: any[]) => any) => void = (() => {
   }
 })();
 
-/**
- * JavaScriptCore's tier introspection, available with useDollarVM, which the
- * CLI enables for Bun and WebKit.
- */
+/** JavaScriptCore tier probes are optional even when the CLI enables useDollarVM. */
 export const dollar_vm:
   | {
       codeBlockFor(value: unknown): string | undefined;
