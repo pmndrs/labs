@@ -9,7 +9,7 @@ import { calibrateClock } from './bench/lib/clock.ts';
 import { Unavailable } from './bench/requirements.ts';
 import { gc } from './bench/lib/runtime.ts';
 
-export { assert, AssertionError, bench, defineConfig, getBenchRegistry, group } from './index.ts';
+export { assert, AssertionError, bench, defineConfig, getBenchRegistry, group, ms } from './index.ts';
 
 export interface BlockResult {
   trial: Trial;
