@@ -80,7 +80,7 @@ In an interactive terminal, a live view shows each benchmark's progress while it
 - **heap**: Median and range of estimated bytes allocated per iteration, including typed array storage. Measured after timing; collections during diagnostics can lower the estimate.
 - **consistency**: Each dot represents a fresh process's median time. Larger dots represent multiple runs at the same plotted position. Tight clusters show agreement between runs, while a wider spread shows more variation.
 
-GC figures exclude warmup and heap diagnostics and do not capture all GC overhead. Bun and WebKit label collection elapsed time, including concurrent work, as **gc activity**. Events too close to a sampling boundary to classify are marked uncertain. Firefox counts major collection cycles and times their individual pauses. Disable observation with `gc: false` in config or `.gc(false)` on a benchmark. Set `heap: false` in `labs.config.ts` to skip heap diagnostics and their forced collections while keeping GC observation during timing.
+GC figures exclude warmup and heap diagnostics and do not capture all GC overhead. Bun and WebKit label collection elapsed time, including concurrent work, as **gc activity**. Events too close to a sampling boundary to classify are marked uncertain. Firefox counts major collection cycles and times their individual pauses. Disable observation with `gc: false` in config or `gc: false` on a benchmark. Set `heap: false` in `labs.config.ts` to skip heap diagnostics and their forced collections while keeping GC observation during timing.
 
 </details>
 
@@ -183,20 +183,18 @@ Use `bench.frames` to replay the same inputs and spot stutters. This WebGL 2 exa
 // flight.bench.ts
 import { bench } from '@pmndrs/labs'
 
-bench
-  .frames<number>('flight', function* ({ random }) {
-    const scene = createScene(random)
-    yield {
-      gl: scene.gl,
-      step({ time, input }) {
-        scene.moveCamera(input)
-        scene.render(time)
-      },
-    }
-    return { snapshot: scene.positions() }
-  })
-  .input((frame) => Math.sin(frame / 30))
-  .metric('gpu')
+bench.frames<number>('flight', { metric: 'gpu' }, function* ({ random }) {
+  const scene = createScene(random)
+  yield {
+    gl: scene.gl,
+    input: ({ progress }) => Math.sin(progress * Math.PI * 2),
+    step({ time, input }) {
+      scene.moveCamera(input)
+      scene.render(time)
+    },
+  }
+  return { snapshot: scene.positions() }
+})
 ```
 
 ```sh
@@ -211,10 +209,10 @@ Live results show FPS, frame time percentiles, long frames, and stutter. The gra
 <details>
 <summary>Frame options</summary>
 
-- **Live** measures callback cadence. Browsers follow animation callbacks. Node.js and Bun default to 60 Hz. Use `.hz(30)` to set a target. Labs rejects a target if two idle checks show it can’t be paced evenly. Slow replays still get a result and a warning.
-- **Uncapped** runs synchronous CPU steps back to back with `.hz('uncapped')`. Results show steps per second, step times and CPU budget overruns. Use `.stepHz(120)` to change the simulation clock and budget from 60 Hz.
-- **Timing** defaults to `.warmup(60).frames(180)`. `time` and `delta` advance in fixed steps. A stall stretches the measured interval. Every action still runs once.
-- **Inputs** are prepared before timing with `.input((frame, random) => …)`. Frames start at zero and include warm-up. `.seed(1)` controls input and setup randomness. `bench.frames<number>` types both the input callback’s return value and the step’s `input`.
+- **Live** measures callback cadence. Browsers follow animation callbacks. Node.js and Bun default to 60 Hz. Use `hz: 30` to set a target. Labs rejects a target if two idle checks show it can’t be paced evenly. Slow replays still get a result and a warning.
+- **Uncapped** runs synchronous CPU steps back to back with `hz: 'uncapped'`. Results show steps per second, step times and CPU budget overruns. Use `stepHz: 120` to change the simulation clock and budget from 60 Hz.
+- **Timing** defaults to `{ warmup: 60, samples: 180 }`. `time` and `delta` advance in fixed steps. A stall stretches the measured interval. Every action still runs once.
+- **Inputs** are prepared before timing. `input` receives `index`, `progress` and a seeded `random` function. The index counts every step. Progress runs from 0 to 1 separately for warmup and measurement.
 - **Comparison** supports median CPU time (`work`) and average step or frame time (`interval`). Live runs also support `stutter` and median GPU time (`gpu`). The default is `stutter` for live runs and `work` for uncapped runs.
 - **In compare**, use ↑↓ to select a benchmark and ←→ to cycle through its verdicts. Each metric is tested separately. JSON and CI use the configured metric.
 - **Simulation** benchmarks yield a synchronous step. Each step can return `drawCalls` and `memoryBytes`.
@@ -231,9 +229,12 @@ import { bench, ms, type StepBench } from '@pmndrs/labs'
 
 const operator: StepBench<View> = async function* ({ gpu }) {
   const scene = await createScene(await gpu)
-  yield ({ input, index }) => {
-    scene.render(input, index)
-    return { drawCalls: scene.drawCalls }
+  yield {
+    input: viewAt,
+    step({ input }) {
+      scene.render(input)
+      return { drawCalls: scene.drawCalls }
+    },
   }
   const measurements = { renderGpu: ms(await scene.readGpuTimes()) }
   const snapshot = scene.pose()
@@ -241,8 +242,8 @@ const operator: StepBench<View> = async function* ({ gpu }) {
   return { measurements, snapshot }
 }
 
-bench.frames('Operator', operator).input(approach).metric('renderGpu')
-bench.gpu('Render', operator).input(approach).metric('renderGpu')
+bench.frames('Operator', { metric: 'renderGpu' }, operator)
+bench.gpu('Render', { metric: 'renderGpu' }, operator)
 ```
 
 GPU steps run back to back. Frames follow the display. Both default to 60 warmup steps and 180 samples. Return one value per step in submission order, including warmup. Labs drops warmup before computing statistics.
@@ -296,7 +297,7 @@ For work that mutates state, use a snapshot hook to select the output.
 bench('append', function* () {
   const values: number[] = []
   yield {
-    bench: () => values.push(values.length),
+    step: () => values.push(values.length),
     snapshot: () => values,
   }
 })
@@ -382,7 +383,7 @@ A complete comparison requires two compatible runs, stable CPU calibration and a
 
 ### Benchmarks
 
-Pass a sync or async function to measure it directly. Use a generator to prepare each case outside the timer, then yield the function to measure.
+Register `bench(name, fn)` or `bench(name, options, fn)`. Use a generator for setup and yield the work to measure.
 
 ```ts
 import { bench, group } from '@pmndrs/labs'
@@ -391,10 +392,10 @@ group('json @parse', () => {
   // Both benchmarks inherit the @parse tag.
   bench('parse an object', () => JSON.parse('{"id":1}'))
 
-  bench('parse $size items', function* ({ get }) {
+  bench('parse $size items', { args: { size: [16, 64, 256] } }, function* ({ get }) {
     const json = JSON.stringify(Array(get('size')).fill(0)) // Prepare once per case and block
     yield () => JSON.parse(json)
-  }).args('size', [16, 64, 256]) // Register three sizes as separate cases
+  })
 })
 ```
 
@@ -411,7 +412,7 @@ bench('read a file', function* () {
     async before() {
       file = await open(new URL(import.meta.url)) // Open a fresh handle before each read
     },
-    bench: () => file.readFile(), // Timing includes the asynchronous read
+    step: () => file.readFile(), // Timing includes the asynchronous read
     after: () => file.close(), // Labs waits for cleanup before the next call
   }
 })
@@ -420,25 +421,27 @@ bench('read a file', function* () {
 Either hook is optional. Hooks require a concurrency of one and disable batching and GC observation.
 
 <details>
-<summary>Fresh inputs, batching, and ranges</summary>
+<summary>Fresh inputs and batching</summary>
 
-For a fast operation that consumes its input, a numbered factory supplies a fresh argument for each call, even in a batch.
+Labs prepares a fresh CPU input outside the timer for each call, even in a batch.
 
 ```ts
 import { bench } from '@pmndrs/labs'
 
-bench('pop from $size items', function* ({ get }) {
-  const size = get('size')
-  yield {
-    0: () => Array(size).fill(1), // Prepare the first argument before timing
-    bench: (items: number[]) => items.pop(),
+bench<number[]>(
+  'pop from $size items',
+  { args: { size: [2, 8, 32] }, batch: true },
+  function* ({ get }) {
+    const size = get('size')
+    yield {
+      input: () => Array(size).fill(1),
+      step: ({ input }) => input.pop(),
+    }
   }
-})
-  .range('size', 2, 32, 4) // Multiply by 4 for sizes 2, 8, and 32
-  .batch(true) // Time calls in groups
+)
 ```
 
-Use `.dense_range('size', 8, 32, 8)` for evenly spaced sizes (8, 16, 24, 32). Labs chooses batching automatically unless you set it. Use `.batch(false)` to time individual calls or `.gc(false)` to turn off GC observation for one benchmark.
+Labs chooses batching automatically. Set `batch: false` to time individual calls. CPU options also include `gc`, `heap`, `counters` and `concurrency`.
 
 </details>
 
@@ -465,7 +468,7 @@ bench('sum of squares', function* () {
 
 Run browser files alongside Node benchmarks with `environments: { '**/*.browser.bench.ts': 'chrome' }`. Labs uses the first matching glob relative to `benchDir` before importing a file. Unmatched files use `runtime`.
 
-Use `bench.frames('flight', fly).requires('browser', 'webgl2').metric('gpu')` to skip setup when WebGL 2 or GPU timing is unavailable. Requirements include `node`, `bun`, `browser`, `webgl2` and `webgpu`. Labs reports why a case was skipped and won't make the run a baseline automatically.
+Use `bench.frames('flight', { requires: ['browser', 'webgl2'], metric: 'gpu' }, fly)` to skip setup when WebGL 2 or GPU timing is unavailable. Requirements include `node`, `bun`, `browser`, `webgl2` and `webgpu`. Labs reports why a case was skipped and won't make the run a baseline automatically.
 
 Set these options with `defineConfig` in `labs.config.ts`. Only `benchDir` is required.
 

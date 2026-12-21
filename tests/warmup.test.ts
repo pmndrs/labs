@@ -244,11 +244,11 @@ describe('adaptive warmup', () => {
     await measure(
       function* () {
         yield {
-          0: () => {
+          input: () => {
             clock += 400_000;
             return 1;
           },
-          bench: (value: number) => {
+          step: ({ input: value }: { input: number }) => {
             expect(pending).toBe(false);
             pending = true;
             clock += 1_000;

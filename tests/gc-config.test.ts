@@ -39,7 +39,7 @@ describe('configured GC observation', () => {
         join(project, 'work.bench.ts'),
         `import { bench } from '@pmndrs/labs';
         bench('function', () => { gc(); return 1; });
-        bench('disabled', () => { gc(); return 1; }).gc(false);`
+        bench('disabled', { gc: false }, () => { gc(); return 1; });`
       );
       const output = execFileSync(
         process.execPath,

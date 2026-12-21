@@ -87,7 +87,7 @@ export const browserHarness = {
     try {
       // A GPU bench's blocks are judged against the GPU's speed, not the CPU's
       let calibrationRate = prepared.calibrationRate;
-      if (trialAt(index)._gpu) {
+      if (trialAt(index).mode === 'gpu') {
         try {
           calibrationRate = await probeGpuRate(await gpuDevice());
         } catch (error) {

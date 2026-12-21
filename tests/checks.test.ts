@@ -137,7 +137,7 @@ describe('checking results', () => {
       function* () {
         const state = { count: 0 };
         yield {
-          bench: () => {
+          step: () => {
             state.count++;
           },
           snapshot: () => state.count,
@@ -151,7 +151,7 @@ describe('checking results', () => {
 
   it('rejects a snapshot hook that returns nothing', async () => {
     const empty = await new B('void', function* () {
-      yield { bench: () => {}, snapshot: () => {} };
+      yield { step: () => {}, snapshot: () => {} };
     }).run(false, fast);
 
     expect(empty.runs[0].stats).toBeUndefined();
@@ -171,7 +171,7 @@ describe('checking results', () => {
   it('refuses two snapshot sources on one bench', async () => {
     await expect(
       measure(function* () {
-        yield { bench: () => 1, snapshot: () => 1 };
+        yield { step: () => 1, snapshot: () => 1 };
         return { snapshot: 1 };
       }, fast)
     ).rejects.toThrow('one snapshot source');

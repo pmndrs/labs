@@ -1,15 +1,24 @@
-import type { FrameBench } from './bench/frames.ts';
+import type { FrameBench, FrameOptions } from './bench/frames.ts';
+import type { StepOptions } from './bench/measurements.ts';
 import {
   B,
-  FrameTrial,
-  GpuTrial,
-  bench as _bench,
+  type CommonBenchOptions,
+  type BenchOptions,
   group as _group,
   registerTrial,
 } from './bench/index.ts';
 import type { GeneratorBench, GpuGeneratorBench } from './bench/types.ts';
 
-export { ms, type Sample, type StepBench, type StepResult } from './bench/measurements.ts';
+export type { BenchOptions };
+export type GpuBenchOptions = CommonBenchOptions & StepOptions;
+export type FrameBenchOptions = CommonBenchOptions & FrameOptions;
+export {
+  ms,
+  type Sample,
+  type InputContext,
+  type StepBench,
+  type StepResult,
+} from './bench/measurements.ts';
 export type { GpuGeneratorBench as GpuBench } from './bench/types.ts';
 export type { Requirement } from './bench/requirements.ts';
 export type { Frame, FrameBench, FrameTrace, FrameProfile } from './bench/frames.ts';
@@ -60,43 +69,79 @@ function matchesGrep(tags: string[], name: string): boolean {
   return grepTags.some((t) => tags.includes(t));
 }
 
-const NOOP_B = new Proxy({} as B, {
-  get: (_, prop) => (prop === 'run' ? () => Promise.resolve({}) : () => NOOP_B),
-});
+type Benchmark = Pick<B, 'run'>;
+type Work = (...args: any[]) => any;
+const skipped: Benchmark = {
+  run: async () => ({
+    alias: '',
+    group: 0,
+    kind: 'static',
+    args: {},
+    runs: [],
+    gcMode: false,
+    baseline: false,
+    style: { compact: false, highlight: false },
+  }),
+};
+
+function register(
+  mode: B['mode'],
+  name: string,
+  optionsOrFn: BenchOptions | Work,
+  fn?: Work
+): Benchmark {
+  const { cleanName, tags } = parseTags(name);
+  if (!matchesGrep(effectiveTags(tags), cleanName || 'anonymous')) return skipped;
+  const trial =
+    typeof optionsOrFn === 'function'
+      ? new B(cleanName, optionsOrFn, {}, mode)
+      : new B(cleanName, fn!, optionsOrFn, mode);
+  benchRegistry.push({ groupName: groupNameStack.at(-1) ?? '', alias: cleanName || 'anonymous' });
+  return registerTrial(trial);
+}
 
 // A generator must satisfy the yield contract even if it takes no arguments.
 type BenchFn<Result> = () => Result extends Generator | AsyncGenerator ? never : Result;
 
-export function bench(gen: GeneratorBench): B;
-export function bench(name: string, gen: GeneratorBench): B;
-export function bench<Result>(fn: BenchFn<Result>): B;
-export function bench<Result>(name: string, fn: BenchFn<Result>): B;
-export function bench(nameOrFn: string | ((...args: any[]) => any), fn?: any): B {
-  if (typeof nameOrFn === 'function') {
-    if (!matchesGrep(effectiveTags([]), 'anonymous')) return NOOP_B;
-    benchRegistry.push({ groupName: groupNameStack.at(-1) ?? '', alias: 'anonymous' });
-    return _bench(nameOrFn);
-  }
-
-  return namedTrial(nameOrFn, (name) => new B(name, fn));
+export function bench<Input = unknown>(gen: GeneratorBench<Input>): Benchmark;
+export function bench<Input = unknown>(name: string, gen: GeneratorBench<Input>): Benchmark;
+export function bench<Input = unknown>(
+  name: string,
+  options: BenchOptions,
+  gen: GeneratorBench<Input>
+): Benchmark;
+export function bench<Result>(fn: BenchFn<Result>): Benchmark;
+export function bench<Result>(name: string, fn: BenchFn<Result>): Benchmark;
+export function bench<Result>(name: string, options: BenchOptions, fn: BenchFn<Result>): Benchmark;
+export function bench(name: string | Work, optionsOrFn?: BenchOptions | Work, fn?: Work): Benchmark {
+  if (typeof name === 'function') return register('cpu', name.name || 'anonymous', name);
+  return register('cpu', name, optionsOrFn!, fn);
 }
 
-function namedTrial<T extends B>(name: string, create: (name: string) => T): T {
-  const { cleanName, tags } = parseTags(name);
-  if (!matchesGrep(effectiveTags(tags), cleanName || 'anonymous')) return NOOP_B as T;
-  benchRegistry.push({ groupName: groupNameStack.at(-1) ?? '', alias: cleanName || 'anonymous' });
-  return registerTrial(create(cleanName));
+/** Yield a WebGPU pass for native timestamps or a step for renderer-reported measurements. */
+function gpu<Input = unknown>(name: string, fn: GpuGeneratorBench<Input>): Benchmark;
+function gpu<Input = unknown>(
+  name: string,
+  options: GpuBenchOptions,
+  fn: GpuGeneratorBench<Input>
+): Benchmark;
+function gpu(name: string, options: GpuBenchOptions | Work, fn?: Work): Benchmark {
+  return register('gpu', name, options, fn);
 }
-
-/**
- * Yield a WebGPU pass for native timestamps or a step for renderer-reported measurements.
- */
-bench.gpu = <Input = unknown>(name: string, gen: GpuGeneratorBench<Input>): GpuTrial<Input> =>
-  namedTrial(name, (alias) => new GpuTrial<Input>(alias, gen)).gpu();
 
 /** Run a deterministic scene once per frame. */
-bench.frames = <Input = unknown>(name: string, gen: FrameBench<Input>): FrameTrial<Input> =>
-  namedTrial(name, (alias) => new FrameTrial<Input>(alias, gen));
+function frames<Input = unknown>(name: string, fn: FrameBench<Input>): Benchmark;
+function frames<Input = unknown>(
+  name: string,
+  options: FrameBenchOptions,
+  fn: FrameBench<Input>
+): Benchmark;
+function frames(name: string, options: FrameBenchOptions | Work, fn?: Work): Benchmark {
+  return register('frames', name, options, fn);
+}
+
+bench.frames = frames;
+bench.gpu = gpu;
 
 export function group(f: () => any): void;
 export function group(name: string, f: () => any): void;

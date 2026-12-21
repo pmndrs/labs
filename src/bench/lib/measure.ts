@@ -3,9 +3,7 @@ import {
   milliseconds,
   collectMeasurements,
   planSteps,
-  stepState,
-  type StepOptions,
-  type Step,
+  type StepYield,
   type StepResult,
   type Resume,
 } from '../measurements.ts';
@@ -128,16 +126,22 @@ async function resumeGenerator(g: Generator | AsyncGenerator, first?: unknown, s
 }
 
 /** A renderer owns submission and resolves its timestamps after the last sample. */
-async function reportedGpu<Input>(
-  step: Step<Input>,
-  settings: StepOptions<Input>,
+async function reportedGpu(
+  work: StepYield<unknown>,
+  plan: ReturnType<typeof planSteps>,
   options: MeasureOptions,
   resume: Resume
 ): Promise<Stats> {
-  const { metric, seed = 1 } = settings;
-  if (!metric) throw new TypeError('Select a reported GPU duration with .metric(name)');
+  const {
+    metric,
+    samples,
+    warmup,
+    state: { seed },
+  } = plan;
+  const { step, input } = typeof work === 'function' ? { step: work } : work;
+  if (!metric) throw new TypeError('Set metric to the reported GPU duration name');
   if (options.batch) throw new TypeError('GPU measurements require one submission per sample');
-  const { steps, samples, warmup, inputs } = planSteps(settings);
+  const { steps, inputs } = plan.prepare(input);
   const data = collectMeasurements(samples, warmup);
   for (const sample of steps) data.add(sample.index, step(sample));
   const { snapshot, measurements: columns } = await resume();
@@ -171,7 +175,7 @@ async function reportedGpu<Input>(
  */
 async function benchGenerator(gen: (...args: any[]) => any, opts: any = {}): Promise<Stats> {
   const replay = opts.$frames && (await planFrames(opts.$frames, opts));
-  const state = opts.$gpu ? stepState(opts.$gpuOptions?.seed) : replay?.state;
+  const plan = opts.$gpu ? planSteps(opts.$gpuOptions) : replay?.plan;
   const gpu = gpuScope(!!replay);
   const device = opts.$gpu ? await gpu.get() : undefined;
   // Setup builds what the pass holds, the pass itself may grow it
@@ -181,7 +185,7 @@ async function benchGenerator(gen: (...args: any[]) => any, opts: any = {}): Pro
       return opts.args?.[name];
     },
     fresh: freshShader,
-    ...state,
+    ...plan?.state,
   };
   // GPU benches have a device ready. Other supported modes request it lazily.
   if (device) ctx.device = device;
@@ -212,18 +216,14 @@ async function benchGenerator(gen: (...args: any[]) => any, opts: any = {}): Pro
           ? 'Custom timers are unsupported. Yield a compute or render pass.'
           : 'Custom timers are unsupported. Yield the function to measure.'
       );
-    if (!work?.heap && null != work?.heap) opts.heap = false;
-    opts.concurrency ??= work?.concurrency ?? opts.args?.concurrency;
-    if (!work?.counters && null != work?.counters) opts.$counters = false;
-    if (work?.before) opts.before = work.before;
-    if (work?.after) opts.after = work.after;
-
     if (device && meter) {
-      if (!n.done && typeof work === 'function') {
+      if (!n.done && (typeof work === 'function' || typeof work?.step === 'function')) {
         meter.stop();
-        return await reportedGpu(work, opts.$gpuOptions ?? {}, samplingOptions(opts), resume);
+        return await reportedGpu(work, plan, samplingOptions(opts), resume);
       }
-      if (opts.$gpuOptions && Object.keys(opts.$gpuOptions).length)
+      if (
+        ['samples', 'warmup', 'seed', 'metric'].some((key) => opts.$gpuOptions?.[key] !== undefined)
+      )
         throw new TypeError('Yield a step to configure reported GPU measurements');
       if (
         n.done ||
@@ -247,6 +247,8 @@ async function benchGenerator(gen: (...args: any[]) => any, opts: any = {}): Pro
       return await finish(stats);
     }
 
+    if (work?.before) opts.before = work.before;
+    if (work?.after) opts.after = work.after;
     const hook = work?.snapshot;
     if (hook !== undefined && 'function' !== typeof hook)
       throw new TypeError('expected snapshot to be a function');
@@ -261,15 +263,21 @@ async function benchGenerator(gen: (...args: any[]) => any, opts: any = {}): Pro
       snapshot = toSnapshot(output);
     };
 
-    const fn = kind(work) === 'fn' ? work : work?.bench;
+    const fn = kind(work) === 'fn' ? work : work?.step;
     if (n.done || kind(fn, true) !== 'fn')
       throw new TypeError('expected benchmarkable yield from generator');
-    if (fn.length) {
-      opts.params ??= {};
-      for (let i = 0; i < fn.length; i++) {
-        if (kind(work[i]) !== 'fn') throw new TypeError('expected function for benchmark parameter');
-        opts.params[i] = work[i];
-      }
+    if (work.input !== undefined) {
+      if (typeof work.input !== 'function') throw new TypeError('Expected an input factory');
+      opts.params = {
+        0: () => {
+          const input = work.input();
+          return typeof input?.then === 'function'
+            ? Promise.resolve(input).then((value) => ({ input: value }))
+            : { input };
+        },
+      };
+    } else if (fn.length) {
+      throw new TypeError('Expected an input factory for the CPU step');
     }
 
     const stats = await benchFn(fn, opts);

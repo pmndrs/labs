@@ -106,7 +106,7 @@ describe('CLI options', () => {
         writeFileSync(
           join(dir, 'scene.bench.ts'),
           `import {bench} from '@pmndrs/labs'
-        bench.frames('draw', function*(){yield ()=>{}}).hz('uncapped').frames(3).warmup(0)`
+        bench.frames('draw', { hz: 'uncapped', samples: 3, warmup: 0 }, function*(){yield ()=>{}})`
         );
         const saved = command(folder, '-n', folder, '--json');
         expect(saved.status, saved.stderr).toBe(0);

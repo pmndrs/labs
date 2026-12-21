@@ -88,7 +88,7 @@ describe('observed GC', () => {
         function* () {
           yield {
             [hook]: () => globalThis.gc!(),
-            bench: () => {
+            step: () => {
               bytes += 16;
             },
           };

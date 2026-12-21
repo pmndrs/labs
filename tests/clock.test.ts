@@ -179,7 +179,7 @@ describe('clock-aware browser sampling', () => {
   it.each([false, true])('replays a bench pinned to batching %s across its cases', async (batch) => {
     let elapsed = 0;
     const duration = batch ? 200_000 : 1_000;
-    const bench = new B('case $x', () => (elapsed += duration)).args([1, 2]).batch(batch);
+    const bench = new B('case $x', () => (elapsed += duration), { args: { x: [1, 2] }, batch });
     const tune = {
       now: () => elapsed,
       gc: false,
@@ -219,7 +219,7 @@ describe('clock-aware browser sampling', () => {
     const benchmark = new B('hooked bench', function* () {
       yield {
         before: () => (elapsed += 1_000_000),
-        bench: () => (elapsed += duration),
+        step: () => (elapsed += duration),
       };
     });
     const trial = await benchmark.run(true, {

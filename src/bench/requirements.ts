@@ -23,7 +23,7 @@ export function timerExtension(gl: WebGL2RenderingContext, required: boolean) {
   return ext;
 }
 
-export async function checkRequirements(needs: Requirement[], timed: boolean) {
+export async function checkRequirements(needs: readonly Requirement[], timed: boolean) {
   for (const need of needs) {
     switch (need) {
       case 'node':

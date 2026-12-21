@@ -127,14 +127,14 @@ describe('observed optimization tiers', () => {
       let clock = 0, inputs = 0, calls = 0, cleanups = 0, pending = false;
       const stats = await measure(function* () {
         yield {
-          bench: async (input) => {
+          step: async ({input}) => {
             if (pending || input !== calls + 1) throw new Error('unpaired setup or cleanup');
             pending = true;
             calls++;
             clock += 1e6;
             return 1e6;
           },
-          0: async () => ++inputs,
+          input: async () => ++inputs,
           after: async () => { pending = false; cleanups++; },
         };
       }, { now: () => clock, gc: false, heap: false, min_samples: 3, max_samples: 3, min_cpu_time: 0 });
@@ -178,7 +178,7 @@ describe('observed optimization tiers', () => {
       'node',
       {},
       `import { bench } from '@pmndrs/labs';
-      bench('sweep $n', function* (state) { const n = state.get('n'); yield () => n * 2; }).args('n', [1, 2]);`
+      bench('sweep $n', { args: { n: [1, 2] } }, function* (state) { const n = state.get('n'); yield () => n * 2; });`
     );
     for (const { stats } of loadResult(join(project, '.labs'), 'tiers').files[0].benchmarks[0].runs)
       expect(stats!.optimization!.deoptimized).toEqual([false, false]);
@@ -599,7 +599,7 @@ describe('observed optimization tiers', () => {
         runtime,
         extra,
         `import { bench } from '@pmndrs/labs';
-        bench('work', function* () { yield { 0: () => 300, bench: (n) => { let sum = 0; for (let i = 0; i < n; i++) sum += Math.sqrt(i); return sum; } }; });`
+        bench('work', function* () { yield { input: () => 300, step: ({input: n}) => { let sum = 0; for (let i = 0; i < n; i++) sum += Math.sqrt(i); return sum; } }; });`
       );
       if (!bun?.hasDollarVM) return expectUnavailableTiers(stats);
       for (const sample of stats.optimization!.harness!)

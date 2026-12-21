@@ -2,17 +2,23 @@ import { summarizeSorted } from '../stats.ts';
 import { inputDigest } from './lib/snapshot.ts';
 import type { BenchState, BlockPlan, Snapshot } from './types.ts';
 
-export interface StepOptions<Input> {
+export interface StepOptions {
   samples?: number;
   warmup?: number;
   seed?: number;
-  input?: (index: number, random: () => number) => Input;
   metric?: 'interval' | 'work' | 'gpu' | 'stutter' | (string & {});
 }
 
-export interface Sample<Input = unknown> {
+export interface InputContext {
   readonly index: number;
+  readonly progress: number;
+  readonly random: () => number;
+}
+
+export interface Sample<Input = unknown> {
   readonly input: Input;
+  readonly index: number;
+  readonly progress: number;
 }
 
 type Reading<T> = T | { unit: string; value: T };
@@ -24,12 +30,21 @@ export interface StepResult {
 }
 
 export type Step<Input> = (sample: Sample<Input>) => Row | void;
-export type StepState = BenchState & { seed: number; random: () => number };
+export type StepYield<Input> =
+  | Step<Input>
+  | {
+      input?: (context: InputContext) => Input;
+      step: Step<Input>;
+    };
+export interface StepState extends BenchState {
+  seed: number;
+  random: () => number;
+}
 export type StepBench<Input = unknown> = (
   state: StepState
 ) =>
-  | Generator<Step<Input>, StepResult | void, void>
-  | AsyncGenerator<Step<Input>, StepResult | void, void>;
+  | Generator<StepYield<Input>, StepResult | void, void>
+  | AsyncGenerator<StepYield<Input>, StepResult | void, void>;
 
 export type Resume = () => Promise<{ snapshot?: Snapshot; measurements?: Columns }>;
 
@@ -95,28 +110,28 @@ function randomSource(seed: number) {
   return () => (seed = (Math.imul(1664525, seed) + 1013904223) >>> 0) / 4294967296;
 }
 
-export function stepState(seed = 1) {
+/** Setup and input generation use independent random streams with the same seed. */
+export function planSteps({ samples = 180, warmup = 60, seed = 1, metric }: StepOptions = {}) {
   if (!Number.isInteger(seed) || seed < 0 || seed > 0xffffffff)
     throw new RangeError('Expected a 32-bit unsigned seed');
-  return { seed, random: randomSource(seed) };
-}
-
-/** Prepare identical inputs for both schedulers before stepping the workload. */
-export function planSteps<Input>({
-  samples = 180,
-  warmup = 60,
-  seed = 1,
-  input,
-}: StepOptions<Input>) {
   if (!Number.isSafeInteger(samples) || samples < 1 || !Number.isSafeInteger(warmup) || warmup < 0)
     throw new RangeError('Expected a positive sample count and non-negative warmup count');
-  const random = randomSource(seed);
-  const steps = Array.from({ length: samples + warmup }, (_, index) => ({
-    index,
-    input: input ? structuredClone(input(index, random)) : (undefined as Input),
-  }));
-  const inputs = input && inputDigest(steps.map((step) => step.input));
-  return { steps, samples, warmup, inputs };
+
+  function prepare<Input>(input?: (context: InputContext) => Input) {
+    if (input !== undefined && typeof input !== 'function')
+      throw new TypeError('Expected an input factory');
+    const random = randomSource(seed);
+    const steps = Array.from({ length: warmup + samples }, (_, index) => {
+      const offset = index < warmup ? index : index - warmup;
+      const count = index < warmup ? warmup : samples;
+      const progress = count > 1 ? offset / (count - 1) : 0;
+      const value = input && structuredClone(input({ index, progress, random }));
+      return { index, progress, input: value };
+    });
+    const inputs = input && inputDigest(steps.map((step) => step.input));
+    return { steps, inputs };
+  }
+  return { state: { seed, random: randomSource(seed) }, samples, warmup, metric, prepare };
 }
 
 /** Rows and columns share the original step index. Only measured values enter the trace. */

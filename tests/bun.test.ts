@@ -63,16 +63,16 @@ describe('Bun benchmarks', () => {
         let polluted = false;
         group('native @bun', () => {
           bench('polluter', () => { polluted = true; Bun.gc(true); return 1; });
-          bench('work $input', async function* (state) {
+          bench('work $input', { args: { input: [1, 2] } }, async function* (state) {
             assert(Bun.version);
             assert(!polluted, 'blocks must have fresh process state');
             const input: number = state.get('input');
             const result = yield async () => input + value;
             assert.equal(result, input + value);
             return { snapshot: result };
-          }).args('input', [1, 2]);
+          });
           bench('plain', () => Math.sqrt(value));
-          bench('unobserved', function* () { yield () => value; }).gc(false);
+          bench('unobserved', { gc: false }, function* () { yield () => value; });
         });
         bench('filtered @other', () => { throw new Error('tag was not filtered'); });`,
         { runtime: 'node', nodeFlags: ['--not-a-bun-flag'] }

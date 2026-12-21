@@ -129,12 +129,12 @@ describe('GPU benches', () => {
           };
           return { snapshot: drawn };
         }
-        bench.frames('canvas', canvasScene).frames(5).warmup(2).metric('gpu');
-        bench.frames('uncapped', canvasScene).hz('uncapped');
-        bench.frames('invalid', async function* ({gpu}) {
+        bench.frames('canvas', { samples: 5, warmup: 2, metric: 'gpu' }, canvasScene);
+        bench.frames('uncapped', { hz: 'uncapped' }, canvasScene);
+        bench.frames('invalid', { samples: 2, warmup: 0, metric: 'gpu' }, async function* ({gpu}) {
           await gpu;
           yield { compute(pass) { pass.dispatchWorkgroups(1) } };
-        }).frames(2).warmup(0).metric('gpu');`
+        });`
       );
       expect(output.status, output.stderr || output.error?.message).toBe(1);
       const { benches } = JSON.parse(output.stdout);
@@ -166,10 +166,10 @@ describe('GPU benches', () => {
         { ...extra, blocks: 2 },
         source.slice(0, source.indexOf('bench.gpu')) +
           `
-        bench.frames<number>('flight', async function* ({gpu}) {
+        bench.frames('flight', { samples: 8, warmup: 3, metric: 'gpu' }, async function* ({gpu}) {
           const { pipeline, bind } = build(await gpu);
           let steps = 0;
-          yield { compute(pass, {input}) {
+          yield { input: ({index}) => index + 1, compute(pass, {input}) {
             steps++;
             pass.setPipeline(pipeline);
             pass.setBindGroup(0, bind);
@@ -177,7 +177,7 @@ describe('GPU benches', () => {
             return { memoryBytes: input };
           } };
           return { snapshot: steps };
-        }).frames(8).warmup(3).metric('gpu').input(i => i + 1);`
+        });`
       );
       expect(output.status, output.stderr || output.error?.message).toBe(0);
       const { benches } = JSON.parse(output.stdout);
@@ -244,17 +244,17 @@ describe('GPU benches', () => {
         runtime,
         { ...extra, blocks: 2 },
         `import { bench, ms } from '@pmndrs/labs';
-        bench.gpu('scene', async function* ({gpu}) {
+        bench.gpu('scene', { warmup: 2, samples: 3, metric: 'renderGpu' }, async function* ({gpu}) {
           const device = await gpu;
           const times = [];
-          yield ({index, input}) => {
+          yield { input: ({index}) => index + 1, step({index, input}) {
             device.queue.submit([device.createCommandEncoder().finish()]);
             times[index] = input;
             return { triangles: input * 10 };
-          };
+          }};
           await device.queue.onSubmittedWorkDone();
           return { snapshot: times.length, measurements: { renderGpu: ms(times) } };
-        }).warmup(2).samples(3).input(i => i + 1).metric('renderGpu');`
+        });`
       );
       expect(output.status, output.stderr || output.stdout).toBe(0);
       const [bench] = JSON.parse(output.stdout).benches;

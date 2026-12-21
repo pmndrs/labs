@@ -61,10 +61,10 @@ describe('Chrome benchmarks', () => {
       setup(
         `import { bench } from '@pmndrs/labs';
         const body = document.body;
-        bench('layout', () => body.clientWidth).requires('browser');
-        bench.frames('render', function* () {
+        bench('layout', { requires: ['browser'] }, () => body.clientWidth);
+        bench.frames('render', { requires: ['browser', 'webgl2'], metric: 'gpu' }, function* () {
           throw new Error('unexpected setup');
-        }).requires('browser', 'webgl2').metric('gpu');`,
+        });`,
         {
           environments: { '**/dom.bench.ts': 'chrome' },
           chrome: { executablePath, args: ['--disable-webgl'] },
@@ -76,7 +76,7 @@ describe('Chrome benchmarks', () => {
         join(project, 'server.bench.ts'),
         `import { bench } from '@pmndrs/labs';
         import { basename } from 'node:path';
-        bench('path', () => basename(process.execPath)).requires('node');`
+        bench('path', { requires: ['node'] }, () => basename(process.execPath));`
       );
       const output = run();
       expect(output.status, output.stderr).toBe(0);
@@ -113,7 +113,7 @@ describe('Chrome benchmarks', () => {
           bench('polluter', function* () {
             yield () => { document.body.dataset.polluted = 'yes'; return 1; };
           });
-          bench('element $text', async function* (state) {
+          bench('element $text', { args: { text: ['one', 'two'] } }, async function* (state) {
             assert(!document.body.dataset.polluted, 'blocks must have fresh documents');
             assert(globalThis.crossOriginIsolated, 'timers need cross-origin isolation');
             console.error('EXPECTED_DIAGNOSTIC');
@@ -124,7 +124,7 @@ describe('Chrome benchmarks', () => {
             const text = yield () => element.textContent.toUpperCase();
             assert.equal(text, state.get('text').toUpperCase());
             return { snapshot: { text } };
-          }).args('text', ['one', 'two']);
+          });
         });
         bench('filtered @other', () => { throw new Error('tag was not filtered'); });`,
         { chrome: { executablePath, args: ['--user-agent=labs-flags'] } }
@@ -167,7 +167,7 @@ describe('Chrome benchmarks', () => {
     { timeout: 60_000 },
     () => {
       setup(`import { bench } from '@pmndrs/labs';
-        bench.frames<number>('scene', function* () {
+        bench.frames('scene', { warmup: 2, samples: 5 }, function* () {
           const gl = document.createElement('canvas').getContext('webgl2');
           let position = 0;
           function step({ input }) {
@@ -178,12 +178,12 @@ describe('Chrome benchmarks', () => {
             }
             return { memoryBytes: position };
           }
-          yield gl ? { gl, step } : step;
+          yield { gl, input: ({index}) => index + 1, step };
           return { snapshot: position };
-        }).warmup(2).frames(5).input(i => i + 1);
-        bench.frames('uncapped', function*(){
+        });
+        bench.frames('uncapped', { hz: 'uncapped', warmup: 0, samples: 4 }, function*(){
           yield () => {};
-        }).hz('uncapped').warmup(0).frames(4);`);
+        });`);
       const output = run('--runtime', 'chrome', '--quick');
       expect(output.status, output.stderr).toBe(0);
       const [{ frames }, uncapped] = JSON.parse(output.stdout).benches;
@@ -214,9 +214,9 @@ describe('Chrome benchmarks', () => {
     { timeout: 60_000 },
     () => {
       setup(`import { bench } from '@pmndrs/labs';
-      bench.frames('over target', function*(){
+      bench.frames('over target', { hz: 10000, warmup: 0, samples: 4 }, function*(){
         throw new Error('setup should not run');
-      }).hz(10000).warmup(0).frames(4);`);
+      });`);
       const output = run('--runtime', 'chrome', '--quick');
       expect(output.status, output.stderr).toBe(1);
       const [result] = JSON.parse(output.stdout).benches;
@@ -239,11 +239,11 @@ describe('Chrome benchmarks', () => {
           yield () => { gc(); return 1; };
           gc();
         });
-        bench('buffer', function* () {
+        bench('buffer', { batch: false, gc: false }, function* () {
           let buffer = new Uint8Array(0);
           yield () => { buffer = new Uint8Array(65536); };
           return { snapshot: buffer.byteLength };
-        }).batch(false).gc(false);`,
+        });`,
         { runtime: 'chrome', minSamples: 12 }
       );
       const output = run();
@@ -348,7 +348,7 @@ describe('Chrome benchmarks', () => {
       setup(
         `import { assert, bench } from '@pmndrs/labs';
         import { readFixture } from './assets/helper.ts';
-        bench('assets', async function* () {
+        bench('assets', { gc: false }, async function* () {
           const fixture = await readFixture();
           const imageResponse = await fetch(new URL('./assets/image.svg', import.meta.url));
           assert(imageResponse.ok);
@@ -364,7 +364,7 @@ describe('Chrome benchmarks', () => {
             assert.equal(value, 42);
             yield () => value;
           } finally { worker.terminate(); }
-        }).gc(false);`,
+        });`,
         { runtime: 'chrome', heap: false }
       );
       mkdirSync(join(project, 'assets'));
@@ -424,7 +424,7 @@ describe('Chrome benchmarks', () => {
           yield async () => { gc(); return 1; };
           assert(false, 'TEARDOWN_ASSERT');
         });
-        bench('good', () => 42).gc(false);`,
+        bench('good', { gc: false }, () => 42);`,
         { runtime: 'chrome' }
       );
       const output = run();

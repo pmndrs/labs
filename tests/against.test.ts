@@ -313,13 +313,12 @@ describe('comparing checkouts through the CLI', () => {
       writeFileSync(
         file,
         `import { bench } from '@pmndrs/labs';
-      bench('traverse', function* ({ get }) {
+      bench('traverse', { args: { nodes: [new Set(Array.from({ length: ${size} }, (_, i) => i))], seed: [1n] } }, function* ({ get }) {
         const nodes = get('nodes');
         const copy = Array.from(nodes);
         nodes.clear();
         yield () => copy.join(',');
-      }).args('nodes', [new Set(Array.from({ length: ${size} }, (_, i) => i))])
-        .args('seed', [1n]);`
+      });`
       );
     write(15);
     git('add', '.');
@@ -340,10 +339,10 @@ describe('comparing checkouts through the CLI', () => {
     const file = join(project, 'benches', 'scene.bench.ts');
     const source = `import { bench } from '@pmndrs/labs';
       import { existsSync, writeFileSync } from 'node:fs';
-      bench.frames('scene', function*(){
+      bench.frames('scene', { hz: 'uncapped', samples: 2, warmup: 0 }, function*(){
         yield () => {};
         return { snapshot: 10 };
-      }).hz('uncapped').frames(2).warmup(0);`;
+      });`;
     writeFileSync(file, source);
     git('add', '.');
     git('commit', '-qm', 'scene');
@@ -396,9 +395,9 @@ describe('comparing checkouts through the CLI', () => {
           file,
           `import { bench } from '@pmndrs/labs';
       for (const name of ${JSON.stringify(names)}) {
-        bench.frames(name, function*(){
+        bench.frames(name, { hz: 'uncapped', samples: 2, warmup: 0 }, function*(){
           yield () => {};
-        }).hz('uncapped').frames(2).warmup(0);
+        });
       }`
         );
       write(['b', 'removed', 'd']);
@@ -423,10 +422,10 @@ describe('comparing checkouts through the CLI', () => {
   it('refuses different arguments under the same scene name', { timeout: 40000 }, () => {
     const file = join(project, 'benches', 'scene.bench.ts');
     const source = `import { bench } from '@pmndrs/labs';
-      bench.frames('scene', function*({get}){
+      bench.frames('scene', { hz: 'uncapped', samples: 3, warmup: 0, args: { size: [1000] } }, function*({get}){
         const size = get('size');
         yield () => ({ drawCalls: size });
-      }).args('size', [1000]).hz('uncapped').frames(3).warmup(0);`;
+      });`;
     writeFileSync(file, source);
     git('add', '.');
     git('commit', '-qm', 'scene');
@@ -452,10 +451,10 @@ describe('comparing checkouts through the CLI', () => {
         `
       import {bench} from '@pmndrs/labs'
       import {appendFileSync} from 'node:fs'
-      bench.frames('scene $size',function*({get}){
+      bench.frames('scene $size',{ hz: 'uncapped', warmup: 0, samples: 3, args: { size: ${JSON.stringify(sizes)} } }, function*({get}){
         appendFileSync(${JSON.stringify(path)}, '${side}'+get('size'))
         yield ()=>{}
-      }).args('size',${JSON.stringify(sizes)}).hz('uncapped').warmup(0).frames(3)
+      })
     `
       );
     write('A', [1, 2, 3]);
@@ -504,11 +503,11 @@ describe('comparing checkouts through the CLI', () => {
   it('pairs frame replays and refuses a different action sequence', { timeout: 40000 }, () => {
     const file = join(project, 'benches', 'scene.bench.ts');
     const code = `import { bench } from '@pmndrs/labs'
-      bench.frames<number>('scene', function*(){
+      bench.frames('scene', { hz: 120, samples: 6, warmup: 2 }, function*(){
         let x=0
-        yield ({input})=>{x+=input}
+        yield { input: ({index: i})=>i+1, step({input}){x+=input} }
         return { snapshot: x }
-      }).hz(120).frames(6).warmup(2).input(i=>i+1)`;
+      })`;
     writeFileSync(file, code);
     git('add', '.');
     git('commit', '-qm', 'scene');

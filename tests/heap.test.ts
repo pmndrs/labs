@@ -28,10 +28,10 @@ describe('configured heap diagnostics', () => {
       writeFileSync(
         join(project, 'work.bench.ts'),
         `import { bench } from ${JSON.stringify(new URL('../src/index.ts', import.meta.url).href)};
-        bench('parameterized $size', function* (state) {
+        bench('parameterized $size', { args: { size: [1024, 2048] } }, function* (state) {
           const size = state.get('size');
           yield () => new Uint8Array(size);
-        }).args('size', [1024, 2048]);`
+        });`
       );
 
       const output = execFileSync(

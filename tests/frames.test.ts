@@ -57,21 +57,27 @@ function profile(data: SavedResult) {
 describe('frame replay', () => {
   it('aligns counters and deferred readback with the measured inputs', async () => {
     const scene: StepBench<number> = async function* () {
+      const progress: number[] = [];
       const times: number[] = [];
-      yield ({ index, input }) => {
-        times[index] = input * 2;
-        return { triangles: input };
+      yield {
+        input: ({ index, progress: t }) => {
+          progress.push(t);
+          return index + 1;
+        },
+        step({ index, input }) {
+          expect(progress).toEqual([0, 1, 0, 0.5, 1]);
+          times[index] = input * 2;
+          return { triangles: input };
+        },
       };
       const results = await Promise.resolve(Float64Array.from(times));
       return { snapshot: times.length, measurements: { renderGpu: ms(results) } };
     };
-    const flight = bench
-      .frames('flight', scene)
-      .hz('uncapped')
-      .warmup(2)
-      .frames(3)
-      .input((i) => i + 1)
-      .metric('renderGpu');
+    const flight = bench.frames(
+      'flight',
+      { hz: 'uncapped', warmup: 2, samples: 3, metric: 'renderGpu' },
+      scene
+    );
     const stats = (await flight.run(true)).runs[0].stats!;
     expect(stats.snapshot).toBe(5);
     const trace = stats.frames!.traces[0];
@@ -83,29 +89,27 @@ describe('frame replay', () => {
   });
 
   it('rejects missing results instead of shifting samples to the previous frame', async () => {
-    const flight = bench
-      .frames('flight', function* () {
+    const flight = bench.frames(
+      'flight',
+      { hz: 'uncapped', warmup: 0, samples: 3, metric: 'renderGpu' },
+      function* () {
         yield ({ index }) => {
           if (index !== 1) return { renderGpu: ms(2) };
         };
-      })
-      .hz('uncapped')
-      .warmup(0)
-      .frames(3)
-      .metric('renderGpu');
+      }
+    );
     await expect(flight.run(true)).rejects.toThrow(/renderGpu once per measured sample/);
   });
 
   it('requires readback to cover the original step indices', async () => {
-    const flight = bench
-      .frames('flight', function* () {
+    const flight = bench.frames(
+      'flight',
+      { hz: 'uncapped', warmup: 2, samples: 3, metric: 'renderGpu' },
+      function* () {
         yield () => {};
         return { measurements: { renderGpu: ms([1, 2, 3]) } };
-      })
-      .hz('uncapped')
-      .warmup(2)
-      .frames(3)
-      .metric('renderGpu');
+      }
+    );
     await expect(flight.run(true)).rejects.toThrow(/5 values including warmup for renderGpu/);
   });
 
@@ -137,29 +141,29 @@ describe('frame replay', () => {
     const visited: number[][] = [];
     let setup = 0,
       teardown = 0;
-    const flight = bench
-      .frames<{ x: number }>('flight', function* ({ random }) {
+    const flight = bench.frames<{ x: number }>(
+      'flight',
+      { hz: 'uncapped', stepHz: 100, seed: 17, warmup: 2, samples: 4 },
+      function* ({ random }) {
         let position = random();
         const path: number[] = [];
         visited.push(path);
         setup++;
-        yield ({ frame, time, delta, input }) => {
-          expectTypeOf(input).toEqualTypeOf<{ x: number }>();
-          expect(time).toBe(frame * 10);
-          expect(delta).toBe(10);
-          position += input.x;
-          path.push(position);
-          return { drawCalls: frame, memoryBytes: 20 };
+        yield {
+          input: ({ index, random }) => ({ x: index + random() }),
+          step({ frame, time, delta, input }) {
+            expectTypeOf(input).toEqualTypeOf<{ x: number }>();
+            expect(time).toBe(frame * 10);
+            expect(delta).toBe(10);
+            position += input.x;
+            path.push(position);
+            return { drawCalls: frame, memoryBytes: 20 };
+          },
         };
         teardown++;
         return { snapshot: position };
-      })
-      .hz('uncapped')
-      .stepHz(100)
-      .seed(17)
-      .warmup(2)
-      .frames(4)
-      .input((frame, random) => ({ x: frame + random() }));
+      }
+    );
     const first = (await flight.run(true)).runs[0].stats!;
     const second = (await flight.run(true)).runs[0].stats!;
     expect(visited[0]).toHaveLength(6);
@@ -196,18 +200,13 @@ describe('frame replay', () => {
     });
     const record = async (hz?: number, slow = false, during?: () => number) => {
       gap = undefined;
-      const trial = bench
-        .frames('flight', function* () {
-          gap = during;
-          yield ({ delta }) => {
-            if (slow) stamp += 1000 / 120;
-            return { memoryBytes: delta };
-          };
-        })
-        .frames(12)
-        .warmup(2)
-        .gc(false);
-      if (hz !== undefined) trial.hz(hz);
+      const trial = bench.frames('flight', { samples: 12, warmup: 2, gc: false, hz }, function* () {
+        gap = during;
+        yield ({ delta }) => {
+          if (slow) stamp += 1000 / 120;
+          return { memoryBytes: delta };
+        };
+      });
       const { stats } = (await trial.run(true, { now: () => stamp * 1e6 })).runs[0];
       const data = recording('test');
       data.files[0].benchmarks[0].runs[0].stats = trimStats(stats!);
@@ -238,19 +237,17 @@ describe('frame replay', () => {
       await expect(record(61)).rejects.toThrow('exceeds');
       rate = 59.94;
       const seen: number[] = [];
-      const flight = bench
-        .frames<number>('stall', function* () {
-          yield ({ time, input }) => {
+      const flight = bench.frames(
+        'stall',
+        { hz: 30, warmup: 0, samples: 600, gc: false },
+        function* () {
+          yield ({ time, index: input }) => {
             expect(time).toBe(input * (1000 / 30));
             seen.push(input);
             if (input === 1) stamp += (4 * 1000) / rate;
           };
-        })
-        .input((i) => i)
-        .hz(30)
-        .warmup(0)
-        .frames(600)
-        .gc(false);
+        }
+      );
       const { stats } = (await flight.run(true, { now: () => stamp * 1e6 })).runs[0];
       expect(seen).toEqual(Array.from({ length: 600 }, (_, i) => i));
       const gaps = stats!.frames!.traces[0].intervalMs;
@@ -266,17 +263,18 @@ describe('frame replay', () => {
   it('compares replay inputs in the order the step observes them', async () => {
     async function record(actions: string[]) {
       const data = recording('test');
-      const trial = bench
-        .frames<Set<string>>('actions', function* () {
-          yield ({ input }) => {
-            expect([...input]).toEqual(actions);
+      const trial = bench.frames<Set<string>>(
+        'actions',
+        { hz: 'uncapped', warmup: 0, samples: 2, gc: false },
+        function* () {
+          yield {
+            input: () => new Set(actions),
+            step({ input }) {
+              expect([...input]).toEqual(actions);
+            },
           };
-        })
-        .hz('uncapped')
-        .warmup(0)
-        .frames(2)
-        .input(() => new Set(actions))
-        .gc(false);
+        }
+      );
       const { stats } = (await trial.run(true)).runs[0];
       data.files[0].benchmarks[0].runs[0].stats = trimStats(stats!);
       return data;
@@ -290,28 +288,23 @@ describe('frame replay', () => {
   });
 
   it('rejects a separate simulation rate for a live replay', async () => {
-    const trial = bench
-      .frames('flight', function* () {
-        yield () => {};
-      })
-      .hz(60)
-      .stepHz(120);
-    await expect(trial.run(true)).rejects.toThrow("stepHz requires .hz('uncapped')");
+    const trial = bench.frames('flight', { hz: 60, stepHz: 120 }, function* () {
+      yield () => {};
+    });
+    await expect(trial.run(true)).rejects.toThrow("stepHz requires hz: 'uncapped'");
   });
 
   it('rejects uncapped GPU scenes before warmup and still tears down the scene', async () => {
     const step = vi.fn();
     const dispose = vi.fn();
     for (const scene of [{ gl: {} as WebGL2RenderingContext, step }, { compute: step }]) {
-      const trial = bench
-        .frames('render', function* () {
-          try {
-            yield scene;
-          } finally {
-            dispose();
-          }
-        })
-        .hz('uncapped');
+      const trial = bench.frames('render', { hz: 'uncapped' }, function* () {
+        try {
+          yield scene;
+        } finally {
+          dispose();
+        }
+      });
       await expect(trial.run(true)).rejects.toThrow('synchronous CPU step');
     }
     expect(step).not.toHaveBeenCalled();
@@ -319,32 +312,26 @@ describe('frame replay', () => {
   });
 
   it.each(['gpu', 'stutter'] as const)('requires live pacing for %s', async (metric) => {
-    const trial = bench
-      .frames('flight', function* () {
-        yield () => {};
-      })
-      .metric(metric)
-      .hz('uncapped');
+    const trial = bench.frames('flight', { metric, hz: 'uncapped' }, function* () {
+      yield () => {};
+    });
     await expect(trial.run(true)).rejects.toThrow('requires live frames');
   });
 
   it('runs uncapped steps together and reports CPU budget overruns', async () => {
     let ns = 0;
     const events: number[] = [];
-    const trial = bench
-      .frames('flight', function* () {
+    const trial = bench.frames(
+      'flight',
+      { samples: 3, warmup: 0, hz: 'uncapped', metric: 'interval', stepHz: 100, gc: false },
+      function* () {
         yield ({ frame }) => {
           events.push(frame);
           if (!frame) queueMicrotask(() => events.push(-1));
           ns += frame === 2 ? 20000000 : 2000000;
         };
-      })
-      .frames(3)
-      .warmup(0)
-      .hz('uncapped')
-      .metric('interval')
-      .stepHz(100)
-      .gc(false);
+      }
+    );
     const { stats } = (await trial.run(true, { now: () => ns })).runs[0];
     expect(events).toEqual([0, 1, 2, -1]);
     const data = recording('test');
@@ -362,16 +349,15 @@ describe('frame replay', () => {
 
   it('uses the calibrated clock and flags shifts without batching the replay', async () => {
     let ns = 0;
-    const trial = bench
-      .frames('clock', function* () {
+    const trial = bench.frames(
+      'clock',
+      { hz: 'uncapped', samples: 30, warmup: 2, gc: false },
+      function* () {
         yield ({ frame }) => {
           ns += frame < 22 ? 2000 : 10000;
         };
-      })
-      .hz('uncapped')
-      .frames(30)
-      .warmup(2)
-      .gc(false);
+      }
+    );
     const stats = (await trial.run(true, { now: () => ns, batch_floor: 5000 })).runs[0].stats!;
     expect(stats.clockFloor).toBe(5000);
     expect(stats.timingShift).toBe(true);
@@ -386,15 +372,15 @@ describe('frame replay', () => {
   it('keeps GC observation consistent between replays', async () => {
     const a = recording('before'),
       b = recording('after');
-    const trial = bench
-      .frames('flight', function* () {
-        yield () => {};
-      })
-      .hz('uncapped')
-      .warmup(3)
-      .frames(5);
     for (const result of [a, b]) {
-      const run = (await trial.gc(result === a).run(true)).runs[0];
+      const trial = bench.frames(
+        'flight',
+        { hz: 'uncapped', warmup: 3, samples: 5, gc: result === a },
+        function* () {
+          yield () => {};
+        }
+      );
+      const run = (await trial.run(true)).runs[0];
       result.files[0].benchmarks[0].runs[0].stats = trimStats(run.stats!);
     }
     expect(a.files[0].benchmarks[0].runs[0].stats?.gc).toMatchObject({ iterations: 5 });
@@ -406,18 +392,15 @@ describe('frame replay', () => {
 
   it('cleans up a failed step and reports the failure', async () => {
     let closed = false;
-    const trial = bench
-      .frames('oops', function* () {
-        try {
-          yield () => {
-            throw Error('bad scene');
-          };
-        } finally {
-          closed = true;
-        }
-      })
-      .warmup(0)
-      .frames(1);
+    const trial = bench.frames('oops', { warmup: 0, samples: 1 }, function* () {
+      try {
+        yield () => {
+          throw Error('bad scene');
+        };
+      } finally {
+        closed = true;
+      }
+    });
     await expect(trial.run(true)).rejects.toThrow('bad scene');
     expect(closed).toBe(true);
   });
