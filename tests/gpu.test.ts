@@ -127,7 +127,7 @@ describe('GPU benches', () => {
             },
             draw() {}
           };
-          return drawn;
+          return { snapshot: drawn };
         }
         bench.frames('canvas', canvasScene).frames(5).warmup(2).metric('gpu');
         bench.frames('uncapped', canvasScene).hz('uncapped');
@@ -176,7 +176,7 @@ describe('GPU benches', () => {
             pass.dispatchWorkgroups(4096);
             return { memoryBytes: input };
           } };
-          return steps;
+          return { snapshot: steps };
         }).frames(8).warmup(3).metric('gpu').input(i => i + 1);`
       );
       expect(output.status, output.stderr || output.error?.message).toBe(0);
@@ -237,7 +237,44 @@ describe('GPU benches', () => {
   );
 
   it.each(runtimes)(
-    'rejects user-supplied GPU durations in %s',
+    'uses reported GPU samples for statistics across blocks in %s',
+    { timeout: 60000 },
+    (runtime, _, extra) => {
+      const output = setup(
+        runtime,
+        { ...extra, blocks: 2 },
+        `import { bench, ms } from '@pmndrs/labs';
+        bench.gpu('scene', async function* ({gpu}) {
+          const device = await gpu;
+          const times = [];
+          yield ({index, input}) => {
+            device.queue.submit([device.createCommandEncoder().finish()]);
+            times[index] = input;
+            return { triangles: input * 10 };
+          };
+          await device.queue.onSubmittedWorkDone();
+          return { snapshot: times.length, measurements: { renderGpu: ms(times) } };
+        }).warmup(2).samples(3).input(i => i + 1).metric('renderGpu');`
+      );
+      expect(output.status, output.stderr || output.stdout).toBe(0);
+      const [bench] = JSON.parse(output.stdout).benches;
+      expect(bench).toMatchObject({
+        clock: 'gpu',
+        metric: 'renderGpu',
+        timeNs: { avg: 4e6 },
+        measurements: { renderGpu: { values: [3, 4, 5, 3, 4, 5] } },
+        summary: { triangles: { unit: 'count', p50: 40 } },
+      });
+      const saved = loadResult(join(project, '.labs'), 'gpu');
+      expect(saved.files[0].benchmarks[0].runs[0].stats).toMatchObject({
+        snapshot: 5,
+        blocks: { medians: [4e6, 4e6] },
+      });
+    }
+  );
+
+  it.each(runtimes)(
+    'rejects unlabelled custom GPU timers in %s',
     { timeout: 120_000 },
     (runtime, _, extra) => {
       const output = setup(

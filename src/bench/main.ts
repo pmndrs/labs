@@ -3,6 +3,7 @@ export { do_not_optimize } from './lib/runtime.ts';
 import { COLOR_NAMES } from '../utils/ansi.ts';
 import { formatNs } from '../utils/units.ts';
 import { arch, colors, cpu, runtime, version } from './env.ts';
+import type { StepOptions } from './measurements.ts';
 import type { FrameOptions } from './frames.ts';
 import { measure } from './lib/measure.ts';
 import { checkRequirements, type Requirement, Unavailable } from './requirements.ts';
@@ -53,6 +54,7 @@ export class B {
   _batch?: boolean;
   _gc = true;
   _gpu = false;
+  _steps?: StepOptions<unknown>;
   private _requires: Requirement[] = [];
   _frames?: FrameOptions<unknown>;
 
@@ -195,6 +197,7 @@ export class B {
       ..._tune,
       batch: this._batch ?? _tune.batch,
       $gpu: this._gpu,
+      $gpuOptions: this._gpu ? this._steps : undefined,
       $frames: this._frames,
       sample_gc: gcMode,
       // Allow browser adapters to skip collection when no native hook exists.
@@ -254,8 +257,40 @@ export class B {
   }
 }
 
-export class FrameTrial<Input> extends B {
-  override _frames: FrameOptions<Input> = {};
+class StepTrial<Input> extends B {
+  override _steps: StepOptions<Input> = {};
+
+  warmup(count: number): this {
+    this._steps.warmup = count;
+    return this;
+  }
+
+  seed(value: number): this {
+    this._steps.seed = value;
+    return this;
+  }
+
+  metric(name: NonNullable<StepOptions<Input>['metric']>): this {
+    this._steps.metric = name;
+    return this;
+  }
+
+  /** Prepare one input per step before timing begins. */
+  input(make: (index: number, random: () => number) => Input): this {
+    this._steps.input = make;
+    return this;
+  }
+}
+
+export class GpuTrial<Input> extends StepTrial<Input> {
+  samples(count: number): this {
+    this._steps.samples = count;
+    return this;
+  }
+}
+
+export class FrameTrial<Input> extends StepTrial<Input> {
+  override _frames: FrameOptions<Input> = this._steps;
 
   /** Target a live callback rate or run synchronous CPU steps back to back. */
   hz(rate: number | 'uncapped'): this {
@@ -269,30 +304,8 @@ export class FrameTrial<Input> extends B {
     return this;
   }
 
-  warmup(count: number): this {
-    this._frames.warmup = count;
-    return this;
-  }
-
   frames(count: number): this {
-    this._frames.frames = count;
-    return this;
-  }
-
-  seed(value: number): this {
-    this._frames.seed = value;
-    return this;
-  }
-
-  /** Uncapped runs support CPU work and step intervals. GPU time and stutter require live pacing. */
-  metric(name: NonNullable<FrameOptions['metric']>): this {
-    this._frames.metric = name;
-    return this;
-  }
-
-  /** Prepare one input per step before timing begins. */
-  input(make: (frame: number, random: () => number) => Input): this {
-    this._frames.input = make;
+    this._steps.samples = count;
     return this;
   }
 }
@@ -607,7 +620,7 @@ const formats = {
             );
           else
             print(
-              `| ${run.name.padEnd(name_len)} | \`${`${formatNs(run.stats!.avg)}${run.stats!.frames ? '/frame' : run.stats!.kind === 'gpu' ? '/pass' : '/iter'}`.padStart(14)}\` | \`${formatNs(run.stats!.min).padStart(9)}\` | \`${formatNs(run.stats!.p75).padStart(9)}\` | \`${formatNs(run.stats!.p99).padStart(9)}\` | \`${formatNs(run.stats!.max).padStart(9)}\` |`
+              `| ${run.name.padEnd(name_len)} | \`${`${formatNs(run.stats!.avg)}${run.stats!.frames ? '/frame' : run.stats!.measurements ? '/sample' : run.stats!.kind === 'gpu' ? '/pass' : '/iter'}`.padStart(14)}\` | \`${formatNs(run.stats!.min).padStart(9)}\` | \`${formatNs(run.stats!.p75).padStart(9)}\` | \`${formatNs(run.stats!.p99).padStart(9)}\` | \`${formatNs(run.stats!.max).padStart(9)}\` |`
             );
         }
       }

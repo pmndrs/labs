@@ -193,7 +193,7 @@ bench
         scene.render(time)
       },
     }
-    return scene.positions()
+    return { snapshot: scene.positions() }
   })
   .input((frame) => Math.sin(frame / 30))
   .metric('gpu')
@@ -222,6 +222,31 @@ Live results show FPS, frame time percentiles, long frames, and stutter. The gra
 
 </details>
 
+### Reported measurements
+
+Return counters from each step and deferred measurements from the generator. Use `ms` for durations in milliseconds.
+
+```ts
+import { bench, ms, type StepBench } from '@pmndrs/labs'
+
+const operator: StepBench<View> = async function* ({ gpu }) {
+  const scene = await createScene(await gpu)
+  yield ({ input, index }) => {
+    scene.render(input, index)
+    return { drawCalls: scene.drawCalls }
+  }
+  const measurements = { renderGpu: ms(await scene.readGpuTimes()) }
+  const snapshot = scene.pose()
+  scene.dispose()
+  return { measurements, snapshot }
+}
+
+bench.frames('Operator', operator).input(approach).metric('renderGpu')
+bench.gpu('Render', operator).input(approach).metric('renderGpu')
+```
+
+GPU steps run back to back. Frames follow the display. Both default to 60 warmup steps and 180 samples. Return one value per step in submission order, including warmup. Labs drops warmup before computing statistics.
+
 ## Guarantees
 
 - Labs measures CPU work with the runtime clock and GPU passes with timestamp queries.
@@ -245,7 +270,7 @@ Labs defaults to eight fresh processes per version, a significance cutoff of `p 
 
 ### Test correctness
 
-A faster result only matters if the work is still correct. Labs keeps the result of the first untimed call and hands it back from `yield` once measurement finishes, so teardown can check it. Use any assertion library, or the small `assert` included with Labs. A failed check exits with code 1, keeps the saved result out of the baseline, and stops the remaining blocks of that bench.
+For CPU benchmarks, Labs keeps the result of the first untimed call and hands it back from `yield` once measurement finishes, so teardown can check it. Use any assertion library, or the small `assert` included with Labs. A failed check exits with code 1, keeps the saved result out of the baseline, and stops the remaining blocks of that bench.
 
 ```ts
 import { assert, bench } from '@pmndrs/labs'
@@ -256,12 +281,12 @@ bench('sort', function* () {
 })
 ```
 
-Return the result from the generator to compare it automatically against the baseline's output. For frames, Labs checks every replay against the first baseline output using `snapshotTolerance`.
+To compare output with the baseline, replace a bare generator return with `return { snapshot: result }`. For frames, Labs checks every replay against the first baseline output using `snapshotTolerance`.
 
 ```ts
 bench('sort', function* () {
   const result = yield () => [3, 1, 2].toSorted()
-  return result
+  return { snapshot: result }
 })
 ```
 

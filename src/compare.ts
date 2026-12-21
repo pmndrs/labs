@@ -1,3 +1,4 @@
+import { measurementSchema } from './bench/measurements.ts';
 import { frameComparisonReport } from './bench/format/frames.ts';
 import { compareFrames, type FrameComparison } from './frame-compare.ts';
 import { replayMismatch, type FrameProfile } from './bench/frames.ts';
@@ -130,6 +131,7 @@ export interface MetricChange {
 
 export interface EligibleBench extends TimeEstimate {
   kind: 'eligible';
+  metric?: string;
   key: BenchKey;
   baselineP50: number;
   candidateP50: number;
@@ -224,6 +226,8 @@ function trialRuns(trial: ComparableTrial): Array<IndexEntry & { name: string }>
         : (stats?.frames?.args ??
           (parameterized || Object.keys(args ?? {}).length ? null : undefined)),
     frames: stats?.frames,
+    metric: stats?.plan?.reported?.metric,
+    reported: measurementSchema(stats?.measurements, stats?.plan),
     varyingOutput: stats?.varyingOutput,
     snapshotVariants: stats?.snapshotVariants,
     warnings: samplingWarnings(stats, true).map((warning) => warning.message),
@@ -269,6 +273,8 @@ interface IndexEntry {
   skipped?: string;
   argsDigest?: string | null;
   frames?: FrameProfile;
+  reported?: string;
+  metric?: string;
   p99: number;
   samples: number[];
   clock?: 'cpu' | 'gpu';
@@ -404,6 +410,9 @@ function checkWorkload(
     if (mismatch) return skip('Frame replay differs ✦ ' + mismatch);
   } else if (base.argsDigest !== run.argsDigest) return skip('Benchmark arguments differ');
 
+  if (base.metric !== run.metric || base.reported !== run.reported)
+    return skip('Reported GPU workload or measurements differ');
+
   if (outputChanged(base, run, tolerance)) {
     return {
       kind: 'changed',
@@ -483,6 +492,7 @@ function compareTimings(
     base.heapSource === run.heapSource ? metricChange(base.heapP50, run.heapP50) : undefined;
   return {
     kind: 'eligible',
+    ...(run.metric ? { metric: run.metric } : {}),
     key,
     baselineP50: baselineMedian,
     candidateP50: candidateMedian,
@@ -836,6 +846,7 @@ export function printCompareReport(result: CompareResult, config: LabsConfig): v
           ` ${neutral ? DIM : WHITE}${formatCI(bench.ciLow, bench.ciHigh).padStart(CI_COL)}${RESET}`
       );
 
+      if (bench.metric) console.log('    reported ' + bench.metric);
       for (const warning of bench.warnings ?? []) console.log(`    ${YELLOW}⚠ ${warning}${RESET}`);
       const dist = renderDistributions(bench.baselineSamples, bench.candidateSamples, TIME_COL);
       const resolutionMark = hasLimitedResolution

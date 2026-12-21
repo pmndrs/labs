@@ -123,10 +123,10 @@ describe('checking results', () => {
     expect(stats.snapshot).toBeUndefined();
   });
 
-  it('snapshots the generator return value', async () => {
+  it('snapshots the first untimed result on request', async () => {
     const stats = await measure(function* () {
       const out = yield () => [3, 1, 2].toSorted((a, b) => a - b);
-      return out;
+      return { snapshot: out };
     }, fast);
 
     expect(stats.snapshot).toEqual([1, 2, 3]);
@@ -161,7 +161,7 @@ describe('checking results', () => {
   it('digests non-numeric returns', async () => {
     const stats = await measure(function* () {
       yield () => 1;
-      return { ok: true };
+      return { snapshot: { ok: true } };
     }, fast);
 
     expect(stats.snapshot).toBe(toSnapshot({ ok: true }));
@@ -172,7 +172,7 @@ describe('checking results', () => {
     await expect(
       measure(function* () {
         yield { bench: () => 1, snapshot: () => 1 };
-        return 1;
+        return { snapshot: 1 };
       }, fast)
     ).rejects.toThrow('one snapshot source');
   });
@@ -185,7 +185,7 @@ describe('checking results', () => {
           clock += 50;
           return 1;
         };
-        return value;
+        return { snapshot: value };
       },
       {
         now: () => clock,

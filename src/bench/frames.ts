@@ -1,3 +1,17 @@
+import {
+  nativeFrameMetrics,
+  measurementSchema,
+  collectMeasurements,
+  planSteps,
+  stepState,
+  type StepOptions,
+  type StepState,
+  type StepResult,
+  type Row,
+  type Resume,
+  type Measurements,
+  type Sample,
+} from './measurements.ts';
 import { frameMetricIssue } from '../frame-summary.ts';
 import { median, sampleStats } from '../stats.ts';
 import { GcObservation, GcScope } from './lib/gc.ts';
@@ -6,38 +20,32 @@ import { calibrateFrameRate, runFrameLoop } from './lib/frame-loop.ts';
 import { clockWarning } from './lib/clock.ts';
 import { now as runtimeNow } from './lib/runtime.ts';
 import { samplingShift } from './lib/warmup.ts';
-import type { BenchState, BlockPlan, MeasureOptions, Stats } from './types.ts';
-import { argumentDigest, inputDigest } from './lib/snapshot.ts';
+import type { BlockPlan, MeasureOptions, Stats } from './types.ts';
+import { argumentDigest } from './lib/snapshot.ts';
 
-export interface FrameOptions<Input = undefined> {
-  frames?: number;
-  warmup?: number;
+export interface FrameOptions<Input = undefined> extends StepOptions<Input> {
   hz?: number | 'uncapped';
   stepHz?: number;
-  seed?: number;
-  metric?: 'interval' | 'work' | 'gpu' | 'stutter';
-  input?: (frame: number, random: () => number) => Input;
 }
 
-export interface Frame<Input = unknown> {
+export interface Frame<Input = unknown> extends Sample<Input> {
   readonly frame: number;
   readonly time: number;
   readonly delta: number;
-  readonly input: Input;
 }
 
-type Counters = void | { drawCalls?: number; memoryBytes?: number };
+type Counters = Row | void;
 type Step<Input> = (frame: Frame<Input>) => Counters;
 type Scene<Input> =
   Step<Input> | { step: Step<Input>; gl: WebGL2RenderingContext } | GpuPass<Frame<Input>, Counters>;
 export type FrameBench<Input = unknown> = (
-  state: BenchState & {
-    seed: number;
-    random: () => number;
-  }
-) => Generator<Scene<Input>, unknown, void> | AsyncGenerator<Scene<Input>, unknown, void>;
+  state: StepState
+) =>
+  | Generator<Scene<Input>, StepResult | void, void>
+  | AsyncGenerator<Scene<Input>, StepResult | void, void>;
 
 export interface FrameTrace {
+  measurements?: Measurements;
   intervalMs: number[];
   workMs: number[];
   gpuMs?: number[];
@@ -68,58 +76,47 @@ export interface FrameProfile {
 
 // All profile fields describe the workload. Per-replay observations belong in traces.
 export function replayMismatch(a: FrameProfile, b: FrameProfile) {
+  if (measurementSchema(a.traces[0]?.measurements) !== measurementSchema(b.traces[0]?.measurements))
+    return 'measurements';
   const fields = Object.keys({ ...a, ...b }) as (keyof FrameProfile)[];
   return fields.find((key) => key !== 'traces' && JSON.stringify(a[key]) !== JSON.stringify(b[key]));
-}
-
-function randomSource(seed: number) {
-  return () => (seed = (Math.imul(1664525, seed) + 1013904223) >>> 0) / 4294967296;
 }
 
 export async function planFrames<Input>(
   options: FrameOptions<Input>,
   { frameHz, args }: Pick<BlockPlan, 'frameHz'> & Pick<MeasureOptions, 'args'>
 ) {
-  const {
-    frames = 180,
-    warmup = 60,
-    seed = 1,
-    hz: target,
-    metric = target === 'uncapped' ? 'work' : 'stutter',
-  } = options;
-  if (!Number.isSafeInteger(frames) || frames < 1 || !Number.isSafeInteger(warmup) || warmup < 0)
-    throw new RangeError('Expected a positive frame count and non-negative warmup count');
+  const { hz: target, metric = target === 'uncapped' ? 'work' : 'stutter' } = options;
+  const state = stepState(options.seed);
   if (target !== 'uncapped' && options.stepHz !== undefined)
     throw new TypeError("stepHz requires .hz('uncapped')");
   const rate = target === 'uncapped' ? options.stepHz : target;
   if (rate !== undefined && (!Number.isFinite(rate) || rate <= 0 || 1000 / rate > 2147483647))
     throw new RangeError('Expected a positive finite frame rate');
-  if (!Number.isInteger(seed) || seed < 0 || seed > 0xffffffff)
-    throw new RangeError('Expected a 32-bit unsigned seed');
-  if (!['interval', 'work', 'gpu', 'stutter'].includes(metric))
-    throw new TypeError('Invalid frame metric');
+  if (typeof metric !== 'string' || !metric) throw new TypeError('Invalid frame metric');
   const bound = args && argumentDigest(args);
   const browser = typeof window !== 'undefined';
   const loop = target === 'uncapped' ? 'uncapped' : browser ? 'raf' : 'paced';
   const issue = frameMetricIssue(loop, metric);
   if (issue) throw new TypeError(issue);
+  const { steps, samples: frames, warmup, inputs } = planSteps(options);
   const native = loop === 'raf' && target === undefined;
   const idleHz = target === 'uncapped' ? undefined : await calibrateFrameRate(browser, target);
   const hz = rate ?? (native ? (frameHz ?? Math.max(1, Math.round(idleHz!))) : 60);
   const delta = 1000 / hz;
-  const random = randomSource(seed);
-  const steps = Array.from({ length: warmup + frames }, (_, frame) => ({
-    frame,
-    time: frame * delta,
-    delta,
-    input: options.input ? structuredClone(options.input(frame, random)) : (undefined as Input),
-  }));
-  const profile: FrameProfile = { loop, frames, warmup, hz, seed, metric, traces: [] };
+  const profile: FrameProfile = { loop, frames, warmup, hz, seed: state.seed, metric, traces: [] };
   if (native) profile.native = true;
   if (bound) profile.args = bound;
-  if (options.input) profile.inputs = inputDigest(steps.map((s) => s.input));
+  if (inputs) profile.inputs = inputs;
   if (browser) profile.viewport = [innerWidth, innerHeight, devicePixelRatio];
-  return { profile, steps, idleHz, state: { seed, random: randomSource(seed) } };
+  const timeline = steps.map(({ index, input }) => ({
+    index,
+    input,
+    frame: index,
+    time: index * delta,
+    delta,
+  }));
+  return { profile, steps: timeline, idleHz, state };
 }
 
 export function rejectUncappedGpu(): never {
@@ -187,9 +184,11 @@ export async function captureFrames<Input>(
   { profile, steps, idleHz }: Awaited<ReturnType<typeof planFrames<Input>>>,
   scene: Scene<Input>,
   options: MeasureOptions,
-  gpu: ReturnType<typeof gpuScope>
+  gpu: ReturnType<typeof gpuScope>,
+  resume: Resume
 ): Promise<Stats> {
   const { frames, warmup } = profile;
+  const measurements = collectMeasurements(frames, warmup);
   const now = options.now ?? runtimeNow;
   const observer = options.sample_gc ? await GcObservation.create() : undefined;
   const observation = new GcScope(observer);
@@ -218,18 +217,7 @@ export async function captureFrames<Input>(
         if (index >= 0) prepared.end?.();
       }
       prepared.checkSize?.(i);
-      if (result && 'then' in Object(result)) {
-        void Promise.resolve(result).catch(() => {});
-        throw new TypeError('Frame steps must be synchronous');
-      }
-      if (index >= 0 && result) {
-        for (const key of ['drawCalls', 'memoryBytes'] as const) {
-          const value = result[key];
-          if (value === undefined) continue;
-          if (!Number.isFinite(value) || value < 0) throw new Error('Invalid ' + key);
-          (trace[key] ??= []).push(value);
-        }
-      }
+      measurements.add(i, result);
       i++;
       return true;
     });
@@ -240,19 +228,27 @@ export async function captureFrames<Input>(
     trace.workMs = Array.from(work, (ns) => ns / 1e6);
     const gpuNs = await prepared.read?.();
     if (gpuNs?.every((v) => Number.isFinite(v) && v >= 0)) trace.gpuMs = gpuNs.map((ns) => ns / 1e6);
-    for (const metric of [trace.drawCalls, trace.memoryBytes]) {
-      if (metric && metric.length !== frames)
-        throw new Error('Return frame counters on every measured step');
+    const { snapshot, measurements: columns } = await resume();
+    const { metric } = profile;
+    const data = measurements.finish(
+      columns,
+      nativeFrameMetrics.includes(metric) ? undefined : metric
+    );
+    if (data) {
+      for (const name of ['drawCalls', 'memoryBytes'] as const) {
+        if (!data[name]) continue;
+        trace[name] = data[name].values;
+        delete data[name];
+      }
+      if (Object.keys(data).length) trace.measurements = data;
     }
     profile.traces.push(trace);
     const observed =
-      profile.metric === 'gpu'
-        ? trace.gpuMs
-        : profile.metric === 'work'
-          ? trace.workMs
-          : trace.intervalMs;
+      data?.[metric]?.values ??
+      (metric === 'gpu' ? trace.gpuMs : metric === 'work' ? trace.workMs : trace.intervalMs);
     return {
       ...frameStats(profile),
+      ...(snapshot !== undefined ? { snapshot } : {}),
       gc,
       timingShift: observed && samplingShift(Float64Array.from(observed), options.warmup_tolerance!),
       ...(profile.metric === 'work'

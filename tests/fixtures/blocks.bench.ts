@@ -7,7 +7,7 @@ bench('sum', function* () {
     for (let i = 0; i < 1000; i++) s += i;
     return s;
   };
-  return s;
+  return { snapshot: s };
 });
 
 group('blocked', () => {

@@ -1,4 +1,14 @@
 import { planFrames, captureFrames, rejectUncappedGpu } from '../frames.ts';
+import {
+  milliseconds,
+  collectMeasurements,
+  planSteps,
+  stepState,
+  type StepOptions,
+  type Step,
+  type StepResult,
+  type Resume,
+} from '../measurements.ts';
 import { sampleStats, summarizeSorted } from '../../stats.ts';
 import type {
   GeneratorBench,
@@ -92,32 +102,76 @@ function samplingOptions(options: MeasureOptions) {
   return opts;
 }
 
-async function finishGenerator(
-  g: Generator | AsyncGenerator,
-  stats: Stats,
-  first?: unknown,
-  snapshot?: Snapshot
-) {
+async function resumeGenerator(g: Generator | AsyncGenerator, first?: unknown, snapshot?: Snapshot) {
   const end = await g.next(first);
   if (!end.done) throw new TypeError('expected generator to yield once');
-  if (end.value !== undefined) {
-    if (snapshot !== undefined)
-      throw new TypeError('expected one snapshot source, not both a hook and a generator return');
-    snapshot = toSnapshot(end.value);
+  const result: StepResult | undefined = end.value;
+  if (result !== undefined) {
+    if (
+      !result ||
+      typeof result !== 'object' ||
+      (!Object.hasOwn(result, 'snapshot') && !Object.hasOwn(result, 'measurements')) ||
+      Object.keys(result).some((key) => key !== 'snapshot' && key !== 'measurements')
+    )
+      throw new TypeError(
+        'Return { snapshot: value } or { measurements } from a benchmark generator'
+      );
+    if (Object.hasOwn(result, 'snapshot')) {
+      if (snapshot !== undefined)
+        throw new TypeError('expected one snapshot source, not both a hook and a generator return');
+      if (result.snapshot === undefined)
+        throw new TypeError('expected a value to snapshot, got undefined');
+      snapshot = toSnapshot(result.snapshot);
+    }
   }
-  if (snapshot !== undefined) stats.snapshot = snapshot;
-  return stats;
+  return { snapshot, measurements: result?.measurements };
+}
+
+/** A renderer owns submission and resolves its timestamps after the last sample. */
+async function reportedGpu<Input>(
+  step: Step<Input>,
+  settings: StepOptions<Input>,
+  options: MeasureOptions,
+  resume: Resume
+): Promise<Stats> {
+  const { metric, seed = 1 } = settings;
+  if (!metric) throw new TypeError('Select a reported GPU duration with .metric(name)');
+  if (options.batch) throw new TypeError('GPU measurements require one submission per sample');
+  const { steps, samples, warmup, inputs } = planSteps(settings);
+  const data = collectMeasurements(samples, warmup);
+  for (const sample of steps) data.add(sample.index, step(sample));
+  const { snapshot, measurements: columns } = await resume();
+  const measurements = data.finish(columns, metric)!;
+  const { unit, values } = measurements[metric];
+  const scale = milliseconds(unit)! * 1e6;
+  const times = Float64Array.from(values, (value) => value * scale);
+  return {
+    kind: 'gpu',
+    debug: '',
+    ticks: samples,
+    measurements,
+    ...summarizeSamples(times, samples, options.warmup_tolerance!),
+    plan: {
+      clock: 'gpu',
+      reported: { metric, warmup, seed, inputs },
+      batch: false,
+      batch_samples: 1,
+      batch_unroll: 1,
+      samples,
+    },
+    ...(snapshot !== undefined ? { snapshot } : {}),
+  };
 }
 
 /**
  * Benchmark adapter for generator functions.
  *
- * The generator yields a benchmarkable function or options object. After
- * measurement it receives the first untimed result. The snapshot comes from
- * the yielded object's `snapshot` hook or the generator's return value.
+ * CPU generators receive their first untimed result. Step generators
+ * resolve pending measurements once the last submission is complete.
  */
 async function benchGenerator(gen: (...args: any[]) => any, opts: any = {}): Promise<Stats> {
   const replay = opts.$frames && (await planFrames(opts.$frames, opts));
+  const state = opts.$gpu ? stepState(opts.$gpuOptions?.seed) : replay?.state;
   const gpu = gpuScope(!!replay);
   const device = opts.$gpu ? await gpu.get() : undefined;
   // Setup builds what the pass holds, the pass itself may grow it
@@ -127,22 +181,28 @@ async function benchGenerator(gen: (...args: any[]) => any, opts: any = {}): Pro
       return opts.args?.[name];
     },
     fresh: freshShader,
+    ...state,
   };
   // GPU benches have a device ready. Other supported modes request it lazily.
   if (device) ctx.device = device;
-  else if (replay?.profile.loop === 'uncapped')
+  if (replay?.profile.loop === 'uncapped')
     Object.defineProperty(ctx, 'gpu', { get: rejectUncappedGpu });
   else Object.defineProperty(ctx, 'gpu', { get: gpu.get, enumerable: true });
 
-  if (replay) Object.assign(ctx, replay.state);
   let g;
   try {
     g = gen(ctx);
+    const resume = resumeGenerator.bind(null, g);
+    async function finish(stats: Stats, first?: unknown, hook?: Snapshot) {
+      const { snapshot, measurements } = await resume(first, hook);
+      if (measurements !== undefined) throw new TypeError('Measurements require a frame or GPU step');
+      if (snapshot !== undefined) stats.snapshot = snapshot;
+      return stats;
+    }
     const n = await g.next();
     if (replay) {
       if (n.done) throw new TypeError('Expected a frame step');
-      const stats = await captureFrames(replay, n.value, samplingOptions(opts), gpu);
-      return await finishGenerator(g, stats);
+      return await captureFrames(replay, n.value, samplingOptions(opts), gpu, resume);
     }
 
     const work = n.value;
@@ -159,6 +219,12 @@ async function benchGenerator(gen: (...args: any[]) => any, opts: any = {}): Pro
     if (work?.after) opts.after = work.after;
 
     if (device && meter) {
+      if (!n.done && typeof work === 'function') {
+        meter.stop();
+        return await reportedGpu(work, opts.$gpuOptions ?? {}, samplingOptions(opts), resume);
+      }
+      if (opts.$gpuOptions && Object.keys(opts.$gpuOptions).length)
+        throw new TypeError('Yield a step to configure reported GPU measurements');
       if (
         n.done ||
         !(typeof work?.compute === 'function' || (work?.render && typeof work.draw === 'function'))
@@ -178,7 +244,7 @@ async function benchGenerator(gen: (...args: any[]) => any, opts: any = {}): Pro
       } finally {
         await pass.finish();
       }
-      return await finishGenerator(g, stats);
+      return await finish(stats);
     }
 
     const hook = work?.snapshot;
@@ -208,7 +274,7 @@ async function benchGenerator(gen: (...args: any[]) => any, opts: any = {}): Pro
 
     const stats = await benchFn(fn, opts);
     stats.kind = 'yield';
-    return await finishGenerator(g, stats, first, snapshot);
+    return await finish(stats, first, snapshot);
   } finally {
     // A throw anywhere above must not leave the device patched for the next case
     meter?.stop();

@@ -5,7 +5,7 @@ group('checks', () => {
     const input = [3, 1, 2];
     const out = yield () => input.toSorted((a, b) => a - b);
     assert.equal(out, [1, 2, 3]);
-    return out;
+    return { snapshot: out };
   });
 
   bench('fails', function* () {

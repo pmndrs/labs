@@ -23,6 +23,7 @@ export interface SavedStats {
   kind: Stats['kind'];
   argsDigest?: Stats['argsDigest'];
   frames?: Stats['frames'];
+  measurements?: Stats['measurements'];
   samples: number[];
   counters?: any;
   min: number;
@@ -369,6 +370,7 @@ export function trimStats(stats: Stats): SavedStats {
     kind: stats.kind,
     ...(stats.argsDigest !== undefined ? { argsDigest: stats.argsDigest } : {}),
     ...(stats.frames ? { frames: stats.frames } : {}),
+    ...(stats.measurements ? { measurements: stats.measurements } : {}),
     samples: stats.samples,
     ...(stats.counters ? { counters: stats.counters } : {}),
     min: stats.min,

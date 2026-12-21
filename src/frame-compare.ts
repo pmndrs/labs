@@ -1,3 +1,4 @@
+import { nativeFrameMetrics, milliseconds } from './bench/measurements.ts';
 import { frameCalibration } from './calibration.ts';
 import { frameCalibrationWarning } from './bench/diagnostics.ts';
 import type { FrameProfile } from './bench/frames.ts';
@@ -37,7 +38,9 @@ export interface FrameComparison extends ReplayContext {
 
 /** Explore other measurements only after the recorded comparison has passed the replay checks. */
 export function frameMetrics(primary: FrameComparison, options: Required<ClassifyOptions>) {
-  const metrics: FrameProfile['metric'][] = ['stutter', 'interval', 'work', 'gpu'];
+  const metrics = [...nativeFrameMetrics];
+  for (const [name, column] of Object.entries(primary.baseline.traces[0].measurements ?? {}))
+    if (milliseconds(column.unit)) metrics.push(name);
   const comparisons: FrameComparison[] = [];
   for (const metric of metrics) {
     if (metric === primary.baseline.metric) {

@@ -194,7 +194,9 @@ export function samplingWarnings(
   }
   if (stats.timingShift) {
     const metric =
-      frame && { gpu: 'GPU ', work: 'work ', interval: 'frame ', stutter: 'frame ' }[frame.metric];
+      frame &&
+      ({ gpu: 'GPU ', work: 'work ', interval: 'frame ', stutter: 'frame ' }[frame.metric] ??
+        frame.metric + ' ');
     warnings.push({
       problem: 'timing-shift',
       message: (metric ?? '') + 'timings shifted during sampling',

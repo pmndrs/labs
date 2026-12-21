@@ -9,7 +9,7 @@ bench
         positions[i] += ((input - positions[i]) * delta) / 1000;
       }
     };
-    return positions;
+    return { snapshot: positions };
   })
   .seed(42)
   .metric('work')

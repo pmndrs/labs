@@ -1,5 +1,6 @@
 import { isLikelyOptimizedOut, samplingTiers, samplingWarning } from '../bench/diagnostics.ts';
-import { frameRate, frameTime, longFrames, share } from '../bench/format/frames.ts';
+import { summarizeMeasurements } from '../bench/measurements.ts';
+import { measurementLines, frameRate, frameTime, longFrames, share } from '../bench/format/frames.ts';
 import * as histogramFmt from '../bench/format/histogram.ts';
 import { formatGcColumns } from '../bench/format/gc.ts';
 import { optimizationRows } from '../bench/format/optimization.ts';
@@ -311,7 +312,9 @@ function frameDetails(
   };
   row('CPU', YELLOW, workMs);
   if (gpuMs) row('GPU', MAGENTA, gpuMs);
-  frameChart(canvas, profile, Math.max(bottom, y) + 1, colors);
+  y = Math.max(bottom, y);
+  for (const line of measurementLines(summary.measurements)) canvas.put(y++, 0, line, MAGENTA);
+  frameChart(canvas, profile, y + 1, colors);
 }
 
 function details(entry: RunEntry | undefined, width: number, state: TerminalViewState): string[] {
@@ -358,6 +361,10 @@ function details(entry: RunEntry | undefined, width: number, state: TerminalView
   if (stats.frames && frame) {
     frameDetails(canvas, y, stats.frames, frame, colors);
     return canvas.lines(colors);
+  }
+  if (stats.measurements) {
+    for (const line of measurementLines(summarizeMeasurements(stats.measurements)))
+      canvas.put(y++, 0, line, MAGENTA);
   }
   const range = (
     value: { min: number; max: number } | undefined,

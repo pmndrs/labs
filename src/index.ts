@@ -1,7 +1,16 @@
 import type { FrameBench } from './bench/frames.ts';
-import { B, FrameTrial, bench as _bench, group as _group, registerTrial } from './bench/index.ts';
+import {
+  B,
+  FrameTrial,
+  GpuTrial,
+  bench as _bench,
+  group as _group,
+  registerTrial,
+} from './bench/index.ts';
 import type { GeneratorBench, GpuGeneratorBench } from './bench/types.ts';
 
+export { ms, type Sample, type StepBench, type StepResult } from './bench/measurements.ts';
+export type { GpuGeneratorBench as GpuBench } from './bench/types.ts';
 export type { Requirement } from './bench/requirements.ts';
 export type { Frame, FrameBench, FrameTrace, FrameProfile } from './bench/frames.ts';
 export { assert, AssertionError } from './assert.ts';
@@ -80,10 +89,10 @@ function namedTrial<T extends B>(name: string, create: (name: string) => T): T {
 }
 
 /**
- * Yield `{ compute }` or `{ render, draw }` to measure a WebGPU pass with timestamp queries.
+ * Yield a WebGPU pass for native timestamps or a step for renderer-reported measurements.
  */
-bench.gpu = (name: string, gen: GpuGeneratorBench): B =>
-  namedTrial(name, (alias) => new B(alias, gen)).gpu();
+bench.gpu = <Input = unknown>(name: string, gen: GpuGeneratorBench<Input>): GpuTrial<Input> =>
+  namedTrial(name, (alias) => new GpuTrial<Input>(alias, gen)).gpu();
 
 /** Run a deterministic scene once per frame. */
 bench.frames = <Input = unknown>(name: string, gen: FrameBench<Input>): FrameTrial<Input> =>
