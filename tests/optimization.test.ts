@@ -8,11 +8,9 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { samplingWarning } from '../src/bench/diagnostics.ts';
 import { readNodeDeopts } from '../src/bench/node-deopts.ts';
 import { loadResult } from '../src/store.ts';
+import { bun } from './bun.ts';
 
 describe('observed optimization tiers', () => {
-  const bun = spawnSync(process.env.LABS_BUN_EXECUTABLE ?? 'bun', ['-p', 'process.execPath'], {
-    encoding: 'utf8',
-  });
   const chrome = [
     process.env.LABS_CHROME_EXECUTABLE,
     '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
@@ -34,9 +32,9 @@ describe('observed optimization tiers', () => {
     },
     {
       runtime: 'bun',
-      available: bun.status === 0,
+      available: !!bun,
       tiers: ['LLInt', 'Baseline', 'DFG', 'FTL'],
-      extra: { bun: { executablePath: bun.stdout.trim() } },
+      extra: { bun: { executablePath: bun?.executablePath } },
     },
     {
       runtime: 'webkit',
@@ -75,11 +73,23 @@ describe('observed optimization tiers', () => {
     return stats;
   }
 
+  function expectUnavailableTiers(stats: ReturnType<typeof run>) {
+    expect(stats.blocks?.medians).toHaveLength(2);
+    expect(stats.optimization).toEqual({
+      mode: 'prepared',
+      benchmark: [null, null],
+      benchmarkEnd: [null, null],
+      workload: [null, null],
+      harness: [null, null],
+    });
+  }
+
   it.each(runtimes.filter((runtime) => runtime.available))(
     'records time to the observed workload and harness tier on $runtime',
     { timeout: 70_000 },
     ({ runtime, extra, tiers }) => {
       const stats = run(runtime, extra);
+      if (runtime === 'bun' && !bun?.hasDollarVM) return expectUnavailableTiers(stats);
       expect(stats.optimization?.mode).toBe('prepared');
       expect(stats.optimization?.natural).toBeUndefined();
       expect(stats.optimization?.benchmark).toHaveLength(2);
@@ -474,9 +484,9 @@ describe('observed optimization tiers', () => {
     expect(result.samples).toEqual(Array(4).fill(1e6));
   });
 
-  it.skipIf(bun.status !== 0)('matches the executing unbatched JSC benchmark', () => {
+  it.skipIf(!bun?.hasDollarVM)('matches the executing unbatched JSC benchmark', () => {
     const output = spawnSync(
-      bun.stdout.trim(),
+      bun!.executablePath,
       [
         '--eval',
         `import { measure } from ${JSON.stringify(new URL('../src/bench/lib/measure.ts', import.meta.url).href)};
@@ -528,6 +538,7 @@ describe('observed optimization tiers', () => {
         `import { bench } from '@pmndrs/labs';
         bench('work', async () => { await 0; let sum = 0; for (let i = 0; i < 300; i++) sum += Math.sqrt(i); return sum; });`
       );
+      if (runtime === 'bun' && !bun?.hasDollarVM) return expectUnavailableTiers(stats);
       if (runtime === 'bun' || runtime === 'webkit') {
         for (const sample of stats.optimization!.harness!) {
           expect(['LLInt', 'Baseline', 'DFG', 'FTL']).toContain(sample?.tier);
@@ -542,11 +553,11 @@ describe('observed optimization tiers', () => {
     }
   );
 
-  it.skipIf(bun.status !== 0)(
+  it.skipIf(!bun?.hasDollarVM)(
     'matches the actual async sampling frame rather than its wrapper',
     () => {
       const output = spawnSync(
-        bun.stdout.trim(),
+        bun!.executablePath,
         [
           '--eval',
           `import { measure } from ${JSON.stringify(new URL('../src/bench/lib/measure.ts', import.meta.url).href)};
@@ -590,13 +601,14 @@ describe('observed optimization tiers', () => {
         `import { bench } from '@pmndrs/labs';
         bench('work', function* () { yield { 0: () => 300, bench: (n) => { let sum = 0; for (let i = 0; i < n; i++) sum += Math.sqrt(i); return sum; } }; });`
       );
+      if (!bun?.hasDollarVM) return expectUnavailableTiers(stats);
       for (const sample of stats.optimization!.harness!)
         expect(['LLInt', 'Baseline', 'DFG', 'FTL']).toContain(sample?.tier);
       for (const sample of stats.optimization!.workload) expect(sample?.tier).toBeTruthy();
     }
   );
 
-  it.skipIf(bun.status !== 0).each([
+  it.skipIf(!bun?.hasDollarVM).each([
     { batch: false, enabled: true },
     { batch: false, enabled: false },
     { batch: true, enabled: true },
@@ -607,7 +619,7 @@ describe('observed optimization tiers', () => {
     ({ batch, enabled, budget }) => {
       const samples = batch ? 512 : 3;
       const output = spawnSync(
-        bun.stdout.trim(),
+        bun!.executablePath,
         [
           '--eval',
           `import { measure } from ${JSON.stringify(new URL('../src/bench/lib/measure.ts', import.meta.url).href)};
@@ -651,9 +663,9 @@ describe('observed optimization tiers', () => {
     }
   );
 
-  it.skipIf(bun.status !== 0)('respects disabled FTL in Bun', () => {
+  it.skipIf(!bun?.hasDollarVM)('respects disabled FTL in Bun', () => {
     const stats = run('bun', {
-      bun: { executablePath: bun.stdout.trim(), env: { BUN_JSC_useFTLJIT: 'false' } },
+      bun: { executablePath: bun!.executablePath, env: { BUN_JSC_useFTLJIT: 'false' } },
     });
     expect(stats.optimization!.harness).toHaveLength(2);
     for (const sample of stats.optimization!.harness!)
@@ -662,13 +674,7 @@ describe('observed optimization tiers', () => {
 
   it('keeps unavailable tiers distinct from successful optimization', () => {
     const stats = run('node', { nodeFlags: ['--expose-gc'] });
-    expect(stats.optimization).toEqual({
-      mode: 'prepared',
-      benchmark: [null, null],
-      benchmarkEnd: [null, null],
-      workload: [null, null],
-      harness: [null, null],
-    });
+    expectUnavailableTiers(stats);
   });
 
   it.each(

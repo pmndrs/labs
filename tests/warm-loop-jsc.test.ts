@@ -6,19 +6,17 @@ import { fileURLToPath } from 'node:url';
 import { webkit } from 'playwright-core';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadResult } from '../src/store.ts';
+import { bun } from './bun.ts';
 
 /** Separate sink slots keep JSC from dropping earlier calls in an unrolled batch. */
 describe('sampling loop warm-up on JavaScriptCore', () => {
-  const bun = spawnSync(process.env.LABS_BUN_EXECUTABLE ?? 'bun', ['-p', 'process.execPath'], {
-    encoding: 'utf8',
-  });
   const runtimes = [
     [
       'bun',
-      bun.status === 0,
+      !!bun,
       {
         bun: {
-          executablePath: bun.stdout?.trim(),
+          executablePath: bun?.executablePath,
           env: { BUN_JSC_thresholdForFTLOptimizeAfterWarmUp: '1', BUN_JSC_useConcurrentJIT: 'false' },
         },
       },
@@ -39,10 +37,11 @@ describe('sampling loop warm-up on JavaScriptCore', () => {
     if (project) rmSync(project, { recursive: true, force: true });
   });
 
-  it.each(runtimes.filter(([, available]) => available))(
-    'retains unrolled work when %s reaches FTL',
+  it.for(runtimes)(
+    'retains unrolled work in %s',
     { timeout: 180_000 },
-    (runtime, _available, extra) => {
+    ([runtime, available, extra], { skip }) => {
+      if (!available) skip();
       project = mkdtempSync(join(tmpdir(), `labs-warm-loop-${runtime}-`));
       writeFileSync(join(project, 'package.json'), '{"type":"module"}');
       writeFileSync(
@@ -88,11 +87,9 @@ describe('sampling loop warm-up on JavaScriptCore', () => {
         ])
       );
       for (const name of ['fast', 'fast scaled']) {
-        const bench = stats[name];
-        expect(
-          bench.optimization?.harness?.every((sample) => sample?.tier === 'FTL'),
-          name
-        ).toBe(true);
+        const tiers = stats[name].optimization?.harness?.map((sample) => sample?.tier ?? null);
+        const tier = runtime === 'bun' && !bun?.hasDollarVM ? null : 'FTL';
+        expect(tiers, name).toEqual(Array(4).fill(tier));
       }
       // The same loop body costs the same per iteration whether or not the
       // engine inlined it. Dropped work shows as a fast tier over twice as cheap.
