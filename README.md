@@ -231,18 +231,14 @@ import { bench, ms, type StepBench } from '@pmndrs/labs'
 
 const operator: StepBench<View> = async function* ({ gpu }) {
   const scene = await createScene(await gpu)
-  try {
-    yield ({ input, index }) => {
-      scene.render(input, index)
-      return { drawCalls: scene.drawCalls }
-    }
-    return {
-      measurements: { renderGpu: ms(await scene.readGpuTimes()) },
-      snapshot: scene.pose(),
-    }
-  } finally {
-    scene.dispose()
+  yield ({ input, index }) => {
+    scene.render(input, index)
+    return { drawCalls: scene.drawCalls }
   }
+  const measurements = { renderGpu: ms(await scene.readGpuTimes()) }
+  const snapshot = scene.pose()
+  scene.dispose()
+  return { measurements, snapshot }
 }
 
 bench.frames('Operator', operator).input(approach).metric('renderGpu')
