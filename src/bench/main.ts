@@ -13,7 +13,8 @@ import {
   type BlockPlan,
   type Collection,
   type Context,
-  type GeneratorBench, type GpuOptions,
+  type GeneratorBench,
+  type GpuOptions,
   type Trial,
   isAssertionError,
 } from './types.ts';

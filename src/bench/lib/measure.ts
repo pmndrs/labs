@@ -2,7 +2,8 @@ import { planFrames, captureFrames, rejectUncappedGpu } from '../frames.ts';
 import { milliseconds, recording, type Replay, type Sample } from '../measurements.ts';
 import { sampleStats, summarizeSorted } from '../../stats.ts';
 import type {
-  GeneratorBench, GpuOptions,
+  GeneratorBench,
+  GpuOptions,
   MeasureOptions,
   OptimizationSample,
   OptimizationTier,
@@ -93,11 +94,7 @@ function samplingOptions(options: MeasureOptions) {
   return opts;
 }
 
-async function resumeGenerator(
-  g: Generator | AsyncGenerator,
-  first?: unknown,
-  snapshot?: Snapshot
-) {
+async function resumeGenerator(g: Generator | AsyncGenerator, first?: unknown, snapshot?: Snapshot) {
   const end = await g.next(first);
   if (!end.done) throw new TypeError('expected generator to yield once');
   if (end.value !== undefined) {
@@ -127,7 +124,7 @@ async function reportedGpu(
   }
   const snapshot = await resume(data.replay);
   const measurements = data.finish(metric)!;
-  const {unit, values} = measurements[metric];
+  const { unit, values } = measurements[metric];
   const scale = milliseconds(unit)! * 1e6;
   const times = Float64Array.from(values, (value) => value * scale);
   return {
@@ -136,8 +133,15 @@ async function reportedGpu(
     ticks: samples,
     measurements,
     ...summarizeSamples(times, samples, options.warmup_tolerance!),
-    plan: {clock: 'gpu', reported: {metric, warmup}, batch: false, batch_samples: 1, batch_unroll: 1, samples},
-    ...(snapshot !== undefined ? {snapshot} : {}),
+    plan: {
+      clock: 'gpu',
+      reported: { metric, warmup },
+      batch: false,
+      batch_samples: 1,
+      batch_unroll: 1,
+      samples,
+    },
+    ...(snapshot !== undefined ? { snapshot } : {}),
   };
 }
 
@@ -170,10 +174,11 @@ async function benchGenerator(gen: (...args: any[]) => any, opts: any = {}): Pro
   let g;
   try {
     g = gen(ctx);
+    const resume = resumeGenerator.bind(null, g);
     const n = await g.next();
     if (replay) {
       if (n.done) throw new TypeError('Expected a frame step');
-      return await captureFrames(replay, n.value, samplingOptions(opts), gpu, (data) => resumeGenerator(g, data));
+      return await captureFrames(replay, n.value, samplingOptions(opts), gpu, resume);
     }
 
     const work = n.value;
@@ -192,7 +197,7 @@ async function benchGenerator(gen: (...args: any[]) => any, opts: any = {}): Pro
     if (device && meter) {
       if (!n.done && typeof work === 'function') {
         meter.stop();
-        return await reportedGpu(work, opts.$gpuOptions ?? {}, samplingOptions(opts), (data) => resumeGenerator(g, data));
+        return await reportedGpu(work, opts.$gpuOptions ?? {}, samplingOptions(opts), resume);
       }
       if (opts.$gpuOptions && Object.keys(opts.$gpuOptions).length)
         throw new TypeError('Yield a step to configure reported GPU measurements');
@@ -215,7 +220,7 @@ async function benchGenerator(gen: (...args: any[]) => any, opts: any = {}): Pro
       } finally {
         await pass.finish();
       }
-      const snapshot = await resumeGenerator(g);
+      const snapshot = await resume();
       if (snapshot !== undefined) stats.snapshot = snapshot;
       return stats;
     }
@@ -247,7 +252,7 @@ async function benchGenerator(gen: (...args: any[]) => any, opts: any = {}): Pro
 
     const stats = await benchFn(fn, opts);
     stats.kind = 'yield';
-    snapshot = await resumeGenerator(g, first, snapshot);
+    snapshot = await resume(first, snapshot);
     if (snapshot !== undefined) stats.snapshot = snapshot;
     return stats;
   } finally {

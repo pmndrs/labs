@@ -241,7 +241,14 @@ function frameMeasurements(canvas: TerminalCanvas, bench: FrameComparison, y: nu
   const series = metric === 'gpu' ? 'gpuMs' : metric === 'work' ? 'workMs' : 'intervalMs';
   const tail = metric === 'stutter' ? 'max' : 'p99';
   const columns = [
-    [tail === 'max' ? 'peak' : 'p99', ...summaries.map((s) => reported ? s.measurements![metric].p99.toFixed(2) + ' ' + reported.unit : frameTime(s[series]![tail]))],
+    [
+      tail === 'max' ? 'peak' : 'p99',
+      ...summaries.map((s) =>
+        reported
+          ? s.measurements![metric].p99.toFixed(2) + ' ' + reported.unit
+          : frameTime(s[series]![tail])
+      ),
+    ],
     [loop === 'uncapped' ? 'steps/s' : 'fps', ...summaries.map((s) => frameRate(s, false))],
     loop === 'uncapped'
       ? ['CPU over budget', ...summaries.map((s) => share(s.workOverBudget))]

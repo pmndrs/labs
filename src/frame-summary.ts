@@ -98,7 +98,9 @@ export function summarizeFrames(profile: FrameProfile) {
     excessMsPerRun: live ? mean(traces.map((t) => excess(t, budget))) : null,
     worst: resolved ? { block: Math.floor(worst / frames) + 1, frame: (worst % frames) + 1 } : null,
     intervalMs,
-    ...(traces[0]?.measurements ? { measurements: summarizeMeasurements(mergeMeasurements(traces.map((t) => t.measurements!))) } : {}),
+    ...(traces[0]?.measurements
+      ? { measurements: summarizeMeasurements(mergeMeasurements(traces.map((t) => t.measurements!))) }
+      : {}),
     workMs: distribution(work),
     workOverBudget: work.filter((v) => v > budget).length / work.length,
     ...(gpu.length === gaps.length ? { gpuMs: distribution(gpu) } : {}),

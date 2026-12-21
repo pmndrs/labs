@@ -1,4 +1,10 @@
-import { measurementSchema, recording, type Measurements, type Replay, type Sample } from './measurements.ts';
+import {
+  measurementSchema,
+  recording,
+  type Measurements,
+  type Replay,
+  type Sample,
+} from './measurements.ts';
 import { frameMetricIssue } from '../frame-summary.ts';
 import { median, sampleStats } from '../stats.ts';
 import { GcObservation, GcScope } from './lib/gc.ts';
@@ -36,7 +42,9 @@ export type FrameBench<Input = unknown> = (
     seed: number;
     random: () => number;
   }
-) => Generator<Scene<Input>, unknown, Replay<Frame<Input>>> | AsyncGenerator<Scene<Input>, unknown, Replay<Frame<Input>>>;
+) =>
+  | Generator<Scene<Input>, unknown, Replay<Frame<Input>>>
+  | AsyncGenerator<Scene<Input>, unknown, Replay<Frame<Input>>>;
 
 export interface FrameTrace {
   measurements?: Measurements;
@@ -70,7 +78,8 @@ export interface FrameProfile {
 
 // All profile fields describe the workload. Per-replay observations belong in traces.
 export function replayMismatch(a: FrameProfile, b: FrameProfile) {
-  if (measurementSchema(a.traces[0]?.measurements) !== measurementSchema(b.traces[0]?.measurements)) return 'measurements';
+  if (measurementSchema(a.traces[0]?.measurements) !== measurementSchema(b.traces[0]?.measurements))
+    return 'measurements';
   const fields = Object.keys({ ...a, ...b }) as (keyof FrameProfile)[];
   return fields.find((key) => key !== 'traces' && JSON.stringify(a[key]) !== JSON.stringify(b[key]));
 }
@@ -97,8 +106,7 @@ export async function planFrames<Input>(
     throw new RangeError('Expected a positive finite frame rate');
   if (!Number.isInteger(seed) || seed < 0 || seed > 0xffffffff)
     throw new RangeError('Expected a 32-bit unsigned seed');
-  if (typeof metric !== 'string' || !metric)
-    throw new TypeError('Invalid frame metric');
+  if (typeof metric !== 'string' || !metric) throw new TypeError('Invalid frame metric');
   const bound = args && argumentDigest(args);
   const browser = typeof window !== 'undefined';
   const loop = target === 'uncapped' ? 'uncapped' : browser ? 'raf' : 'paced';
@@ -110,10 +118,13 @@ export async function planFrames<Input>(
   const delta = 1000 / hz;
   const random = randomSource(seed);
   const data = recording(frames, warmup, (sample) => ({
-    ...sample, frame: sample.index,
+    ...sample,
+    frame: sample.index,
     time: sample.index * delta,
     delta,
-    input: options.input ? structuredClone(options.input(sample.index, random)) : (undefined as Input),
+    input: options.input
+      ? structuredClone(options.input(sample.index, random))
+      : (undefined as Input),
   }));
   const profile: FrameProfile = { loop, frames, warmup, hz, seed, metric, traces: [] };
   if (native) profile.native = true;
@@ -248,13 +259,15 @@ export async function captureFrames<Input>(
     }
     profile.traces.push(trace);
     const snapshot = await resume(replay);
-    const {metric} = profile;
+    const { metric } = profile;
     const data = finish(['interval', 'work', 'stutter', 'gpu'].includes(metric) ? undefined : metric);
     if (data) trace.measurements = data;
-    const observed = data?.[metric]?.values ?? (metric === 'gpu' ? trace.gpuMs : metric === 'work' ? trace.workMs : trace.intervalMs);
+    const observed =
+      data?.[metric]?.values ??
+      (metric === 'gpu' ? trace.gpuMs : metric === 'work' ? trace.workMs : trace.intervalMs);
     return {
       ...frameStats(profile),
-      ...(snapshot !== undefined ? {snapshot} : {}),
+      ...(snapshot !== undefined ? { snapshot } : {}),
       gc,
       timingShift: observed && samplingShift(Float64Array.from(observed), options.warmup_tolerance!),
       ...(profile.metric === 'work'

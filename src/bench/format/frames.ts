@@ -10,12 +10,14 @@ function intervalUnit(profile: FrameProfile) {
 
 export function frameMetricLabel(profile: FrameProfile, compact = false) {
   const unit = intervalUnit(profile);
-  return {
-    stutter: compact ? 'stutter' : 'stutter per run',
-    interval: compact ? unit : `avg ${unit} time`,
-    gpu: compact ? 'GPU' : 'GPU mean of medians',
-    work: compact ? 'CPU' : 'CPU mean of medians',
-  }[profile.metric] ?? (compact ? profile.metric : 'reported ' + profile.metric);
+  return (
+    {
+      stutter: compact ? 'stutter' : 'stutter per run',
+      interval: compact ? unit : `avg ${unit} time`,
+      gpu: compact ? 'GPU' : 'GPU mean of medians',
+      work: compact ? 'CPU' : 'CPU mean of medians',
+    }[profile.metric] ?? (compact ? profile.metric : 'reported ' + profile.metric)
+  );
 }
 
 export function frameTest(bench: FrameComparison, format = formatP) {
@@ -30,15 +32,13 @@ export function frameChange(bench: FrameComparison) {
 }
 
 // Each column keeps the slowest frame at that position across all replays.
-export function framePeaks(
-  profile: FrameProfile,
-  metric: string,
-  width: number
-) {
+export function framePeaks(profile: FrameProfile, metric: string, width: number) {
   const bins = new Float64Array(Math.min(profile.frames, Math.max(1, width)));
   for (const trace of profile.traces) {
-    const values = metric === 'intervalMs' || metric === 'workMs' || metric === 'gpuMs'
-      ? trace[metric] : trace.measurements?.[metric].values;
+    const values =
+      metric === 'intervalMs' || metric === 'workMs' || metric === 'gpuMs'
+        ? trace[metric]
+        : trace.measurements?.[metric].values;
     values?.forEach((v, i) => {
       const column = Math.floor((i * bins.length) / profile.frames);
       bins[column] = Math.max(bins[column], v);
@@ -47,11 +47,7 @@ export function framePeaks(
   return Array.from(bins);
 }
 
-export function frameSparklines(
-  profiles: FrameProfile[],
-  metric: string,
-  width: number
-) {
+export function frameSparklines(profiles: FrameProfile[], metric: string, width: number) {
   const traces = profiles.map((p) => framePeaks(p, metric, width));
   const scale = Math.max(
     ...traces.flat(),
@@ -72,16 +68,19 @@ function graphs(profiles: FrameProfile[], width: number) {
   const reported = profiles[0].traces[0]?.measurements;
   metrics.push(...Object.keys(reported ?? {}));
   for (const metric of metrics) {
-    const label = {
-      intervalMs: intervalUnit(profiles[0]),
-      workMs: 'CPU',
-      gpuMs: 'GPU',
-    }[metric] ?? metric;
+    const label =
+      {
+        intervalMs: intervalUnit(profiles[0]),
+        workMs: 'CPU',
+        gpuMs: 'GPU',
+      }[metric] ?? metric;
     const size = Math.max(8, label.length + 3);
     const rows = frameSparklines(profiles, metric, width - size - 13);
     for (const [i, { bars, max }] of rows.entries()) {
       const side = profiles.length === 1 ? '' : i ? 'B ' : 'A ';
-      const value = reported?.[metric] ? max.toFixed(2) + ' ' + reported[metric].unit : frameTime(max);
+      const value = reported?.[metric]
+        ? max.toFixed(2) + ' ' + reported[metric].unit
+        : frameTime(max);
       lines.push((side + label).padEnd(size) + bars + '  ' + value);
     }
   }
@@ -90,8 +89,10 @@ function graphs(profiles: FrameProfile[], width: number) {
 
 type Summary = ReturnType<typeof summarizeFrames>;
 export function measurementLines(measurements: Summary['measurements']) {
-  return Object.entries(measurements ?? {}).map(([name, {unit, p50, p99}]) =>
-    `reported ${name}  p50 ${p50.toFixed(2)}  p99 ${p99.toFixed(2)} ${unit}`);
+  return Object.entries(measurements ?? {}).map(
+    ([name, { unit, p50, p99 }]) =>
+      `reported ${name}  p50 ${p50.toFixed(2)}  p99 ${p99.toFixed(2)} ${unit}`
+  );
 }
 
 export function frameRate(s: Summary, unit = true) {

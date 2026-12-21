@@ -225,7 +225,13 @@ function trialRuns(trial: ComparableTrial): Array<IndexEntry & { name: string }>
         : (stats?.frames?.args ??
           (parameterized || Object.keys(args ?? {}).length ? null : undefined)),
     frames: stats?.frames,
-    reported: stats?.plan?.reported && JSON.stringify([stats.plan.reported, stats.plan.samples, measurementSchema(stats.measurements)]),
+    reported:
+      stats?.plan?.reported &&
+      JSON.stringify([
+        stats.plan.reported,
+        stats.plan.samples,
+        measurementSchema(stats.measurements),
+      ]),
     varyingOutput: stats?.varyingOutput,
     snapshotVariants: stats?.snapshotVariants,
     warnings: samplingWarnings(stats, true).map((warning) => warning.message),

@@ -310,7 +310,9 @@ function mergeStats(list: Stats[], calibrationRates: number[]): Stats {
 
   return {
     ...list[0],
-    ...(list[0].measurements ? {measurements: mergeMeasurements(list.map((s) => s.measurements!))} : {}),
+    ...(list[0].measurements
+      ? { measurements: mergeMeasurements(list.map((s) => s.measurements!)) }
+      : {}),
     ...sampleStats(pooled, profile ? 'nearest' : 'lower'),
     ticks: list.reduce((a, s) => a + s.ticks, 0),
     timingShift,
@@ -385,9 +387,15 @@ function mergeCase(parts: CaseBlock[]): Run {
       };
     if (block.stats.kind !== run.stats?.kind || block.stats.argsDigest !== run.stats.argsDigest)
       return { ...run, stats: undefined, error: new Error('Benchmark case changed between blocks') };
-    if (measurementSchema(block.stats.measurements) !== measurementSchema(run.stats.measurements) ||
-        JSON.stringify(block.stats.plan?.reported) !== JSON.stringify(run.stats.plan?.reported))
-      return {...run, stats: undefined, error: new Error('Reported measurements changed between blocks')};
+    if (
+      measurementSchema(block.stats.measurements) !== measurementSchema(run.stats.measurements) ||
+      JSON.stringify(block.stats.plan?.reported) !== JSON.stringify(run.stats.plan?.reported)
+    )
+      return {
+        ...run,
+        stats: undefined,
+        error: new Error('Reported measurements changed between blocks'),
+      };
     if (run.stats?.frames) {
       const profile = block.stats.frames;
       const mismatch = profile ? replayMismatch(run.stats.frames, profile) : 'missing trace';

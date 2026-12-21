@@ -6,7 +6,7 @@
  */
 export interface BlockPlan {
   clock?: 'cpu' | 'gpu';
-  reported?: {metric: string; warmup: number};
+  reported?: { metric: string; warmup: number };
   batch: boolean;
   batch_samples: number;
   batch_unroll: number;
@@ -231,7 +231,9 @@ export interface GpuOptions {
 type GpuWork = GpuYield | ((sample: import('./measurements.ts').Sample) => void);
 export type GpuGeneratorBench = (
   state: GpuState
-) => Generator<GpuWork, unknown, import('./measurements.ts').Replay> | AsyncGenerator<GpuWork, unknown, import('./measurements.ts').Replay>;
+) =>
+  | Generator<GpuWork, unknown, import('./measurements.ts').Replay>
+  | AsyncGenerator<GpuWork, unknown, import('./measurements.ts').Replay>;
 
 export interface MeasureOptions {
   $frames?: import('./frames.ts').FrameOptions<unknown>;

@@ -136,7 +136,8 @@ export function renderReport(
         }
         const compact = trial.compact;
         if (r.stats!.measurements) {
-          for (const line of measurementLines(summarizeMeasurements(r.stats!.measurements))) print('  ' + line);
+          for (const line of measurementLines(summarizeMeasurements(r.stats!.measurements)))
+            print('  ' + line);
         }
         const unit = r.stats!.measurements ? '/sample' : r.stats!.kind === 'gpu' ? '/pass' : '/iter';
         const optimized_out = isLikelyOptimizedOut(r.stats!, trial.gcMode, ctx.noop);
