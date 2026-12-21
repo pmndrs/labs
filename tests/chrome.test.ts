@@ -55,6 +55,54 @@ describe('Chrome benchmarks', () => {
   }
 
   it.skipIf(!executablePath)(
+    'routes files before import and reports missing capabilities without running setup',
+    { timeout: 60_000 },
+    () => {
+      setup(
+        `import { bench } from '@pmndrs/labs';
+        const body = document.body;
+        bench('layout', () => body.clientWidth).requires('browser');
+        bench.frames('render', function* () {
+          throw new Error('unexpected setup');
+        }).requires('browser', 'webgl2').metric('gpu');`,
+        {
+          environments: { '**/dom.bench.ts': 'chrome' },
+          chrome: { executablePath, args: ['--disable-webgl'] },
+          gc: false,
+          heap: false,
+        }
+      );
+      writeFileSync(
+        join(project, 'server.bench.ts'),
+        `import { bench } from '@pmndrs/labs';
+        import { basename } from 'node:path';
+        bench('path', () => basename(process.execPath)).requires('node');`
+      );
+      const output = run();
+      expect(output.status, output.stderr).toBe(0);
+      const { benches, baseline } = JSON.parse(output.stdout);
+      expect(benches).toHaveLength(3);
+      expect(benches).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ name: 'layout', runtime: 'chrome', timeNs: expect.any(Object) }),
+          expect.objectContaining({ name: 'path', runtime: 'node', timeNs: expect.any(Object) }),
+          expect.objectContaining({
+            name: 'render',
+            runtime: 'chrome',
+            status: 'skipped',
+            message: expect.stringContaining('WebGL 2'),
+            timeNs: null,
+          }),
+        ])
+      );
+      expect(baseline).toBe(false);
+      const filtered = run('--runtime', 'node', '--no-save');
+      expect(filtered.status, filtered.stderr).toBe(0);
+      expect(JSON.parse(filtered.stdout).benches).toMatchObject([{ name: 'path', runtime: 'node' }]);
+    }
+  );
+
+  it.skipIf(!executablePath)(
     'runs filtered DOM benchmarks in isolated blocks and saves plans and snapshots',
     { timeout: 60_000 },
     () => {

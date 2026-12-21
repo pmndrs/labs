@@ -61,7 +61,7 @@ export function pairFrameProbes(a: SavedFile, b: SavedFile) {
 export function pairedFreqDrift(freqs: FreqSample[], paired: FreqSample[]): number {
   let worst = 0;
   for (const sample of freqs) {
-    const partner = paired.find((p) => p.file === sample.file);
+    const partner = paired.find((p) => p.file === sample.file && p.runtime === sample.runtime);
     if (partner)
       worst = Math.max(
         worst,
@@ -80,7 +80,12 @@ export function cpuCalibration(
   threshold = CPU_DRIFT_LIMIT
 ) {
   const result = assessment(
-    variation(freqs.flatMap((s) => [s.runFreq, s.postFreq])),
+    Math.max(
+      0,
+      ...Array.from(Map.groupBy(freqs, (s) => s.runtime).values(), (group) =>
+        variation(group.flatMap((s) => [s.runFreq, s.postFreq]))
+      )
+    ),
     paired && pairedFreqDrift(freqs, paired),
     threshold
   );

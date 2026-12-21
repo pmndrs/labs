@@ -151,7 +151,7 @@ async function prepareScene<Input>(
     const { gl } = scene;
     const info = gl.getExtension('WEBGL_debug_renderer_info');
     profile.renderer = gl.getParameter(info?.UNMASKED_RENDERER_WEBGL ?? gl.RENDERER);
-    const timer = webglTimer(gl);
+    const timer = webglTimer(gl, profile.metric === 'gpu');
     return {
       step: scene.step.bind(scene),
       checkSize: (frame) => recordSize(frame, gl.drawingBufferWidth, gl.drawingBufferHeight),

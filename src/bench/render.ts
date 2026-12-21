@@ -108,6 +108,10 @@ export function renderReport(
       for (const r of bench.runs) {
         if (prev_run_gap) print('');
 
+        if (r.skipped) {
+          print(_h(r.name) + ' skipped: ' + r.skipped);
+          continue;
+        }
         if (r.error) {
           const label = isAssertionError(r.error) ? 'failed:' : 'error:';
           if (!opts.colors)

@@ -6,6 +6,7 @@ import type { BlockPlan, MeasureOptions, Trial } from './bench/types.ts';
 import { ChromeGcObservation } from './bench/lib/chrome-gc.ts';
 import { WebkitGcObservation } from './bench/lib/webkit-gc.ts';
 import { calibrateClock } from './bench/lib/clock.ts';
+import { Unavailable } from './bench/requirements.ts';
 import { gc } from './bench/lib/runtime.ts';
 
 export { assert, AssertionError, bench, defineConfig, getBenchRegistry, group } from './index.ts';
@@ -85,9 +86,15 @@ export const browserHarness = {
     }
     try {
       // A GPU bench's blocks are judged against the GPU's speed, not the CPU's
-      const calibrationRate = trialAt(index)._gpu
-        ? await probeGpuRate(await gpuDevice())
-        : prepared.calibrationRate;
+      let calibrationRate = prepared.calibrationRate;
+      if (trialAt(index)._gpu) {
+        try {
+          calibrationRate = await probeGpuRate(await gpuDevice());
+        } catch (error) {
+          // A missing device is reported by the trial with the same device request.
+          if (!(error instanceof Unavailable)) throw error;
+        }
+      }
       const trial = await runTrialAt(index, { ...prepared.clock, ...tune, heap: false }, plans, only);
       return jsonSafe({ trial, calibrationRate });
     } finally {

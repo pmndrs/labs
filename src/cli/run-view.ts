@@ -34,6 +34,7 @@ import { clockBadge, runtimeLabel } from './utils.ts';
 
 type RunEntry = {
   file: string;
+  badge: ReturnType<typeof clockBadge>;
   group: string;
   name: string;
   run: SavedBenchmarkRun;
@@ -54,6 +55,7 @@ export function runStatus(
   symbol: string;
   problem?:
     | 'failed'
+    | 'skipped'
     | 'unmeasured'
     | 'optimized-out'
     | 'nondeterministic'
@@ -85,6 +87,7 @@ export function runStatus(
       advice: '',
     };
   }
+  if (run.skipped) return { symbol: '–', problem: 'skipped', message: run.skipped, advice: '' };
   const stats = run.stats;
   if (!stats)
     return {
@@ -162,13 +165,19 @@ function entries(result: SavedResult, config: LabsConfig): RunEntry[] {
               ].join(' ✦ ')
             : message;
         return {
-          file: file.file,
+          file:
+            result.hardware.runtime === 'mixed'
+              ? runtimeLabel(file.context?.runtime ?? null) + ' ' + file.file
+              : file.file,
+          badge: run.skipped
+            ? { text: 'skip ', style: GRAY }
+            : clockBadge(run.stats?.kind === 'gpu', !!run.stats?.frames),
           group: trial.groupName ?? '',
           name: run.name || trial.alias || 'anonymous',
           run,
           gcMode: trial.gcMode,
           symbol,
-          color: symbol === '✗' ? RED : symbol === '⚠' ? YELLOW : GREEN,
+          color: symbol === '–' ? GRAY : symbol === '✗' ? RED : symbol === '⚠' ? YELLOW : GREEN,
           message: summary,
           advice,
         };
@@ -313,7 +322,7 @@ function details(entry: RunEntry | undefined, width: number, state: TerminalView
     return canvas.lines(colors);
   }
   const stats = entry.run.error === undefined ? entry.run.stats : undefined;
-  const badge = clockBadge(stats?.kind === 'gpu', !!stats?.frames);
+  const { badge } = entry;
   const title = `${entry.symbol} ${badge.text} ${entry.name}`;
   const tiers = samplingTiers(stats?.optimization);
   const tier = tiers.length > 1 ? 'Mixed tiers' : tiers[0];
@@ -577,10 +586,7 @@ export function renderRunView(
       const bench = benches[row.index];
       const active = selected === row.index;
       if (active) canvas.fill(y, '\x1b[48;5;236m' + WHITE);
-      const badge = clockBadge(
-        bench.run.error === undefined && bench.run.stats?.kind === 'gpu',
-        !!bench.run.stats?.frames
-      );
+      const { badge } = bench;
       listRow(y, `${active ? '›' : ' '} ${bench.symbol} ${badge.text} ${row.text}`, bench);
       canvas.put(y, 3, bench.symbol, bench.color, 1);
       canvas.put(y, 5, badge.text, badge.style, 5);
@@ -590,8 +596,10 @@ export function renderRunView(
   const warnings = benches.filter((bench) => bench.symbol === '⚠').length;
   const failed = benches.filter((bench) => bench.run.error !== undefined).length;
   const complete = benches.filter((bench) => bench.run.stats && bench.run.error === undefined).length;
+  const skipped = benches.filter((bench) => bench.run.skipped).length;
   const counts = [
     [`${complete} complete`, GREEN],
+    ...(skipped ? [[`${skipped} skipped`, GRAY]] : []),
     ...(warnings ? [[`${warnings} warning${warnings === 1 ? '' : 's'}`, YELLOW]] : []),
     ...(failed ? [[`${failed} failed`, RED]] : []),
   ];

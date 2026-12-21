@@ -438,6 +438,10 @@ bench('sum of squares', function* () {
 
 ### Configuration
 
+Run browser files alongside Node benchmarks with `environments: { '**/*.browser.bench.ts': 'chrome' }`. Labs uses the first matching glob relative to `benchDir` before importing a file. Unmatched files use `runtime`.
+
+Use `bench.frames('flight', fly).requires('browser', 'webgl2').metric('gpu')` to skip setup when WebGL 2 or GPU timing is unavailable. Requirements include `node`, `bun`, `browser`, `webgl2` and `webgpu`. Labs reports why a case was skipped and won't make the run a baseline automatically.
+
 Set these options with `defineConfig` in `labs.config.ts`. Only `benchDir` is required.
 
 | Option              | Default         | Purpose                                                                                          |
@@ -446,6 +450,7 @@ Set these options with `defineConfig` in `labs.config.ts`. Only `benchDir` is re
 | `benchMatch`        | `**/*.bench.ts` | Glob used to discover benchmark files.                                                           |
 | `resultsDir`        | `.labs`         | Directory for saved results, relative to the config file.                                        |
 | `runtime`           | `node`          | Choose `node`, `bun`, `chrome`, `firefox`, or `webkit`. Override with `--runtime`.               |
+| `environments`      | Unset           | Map benchmark file globs to runtimes. With routes, `--runtime` filters files.                    |
 | `blocks`            | `8`             | Fresh processes per benchmark. Override with `--blocks`.                                         |
 | `blockTime`         | `0.2`           | Seconds of timed work to target in the first block. Later blocks repeat its sample count.        |
 | `minSamples`        | `20`            | Minimum samples per block.                                                                       |

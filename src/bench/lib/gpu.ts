@@ -1,21 +1,15 @@
 /// <reference types="@webgpu/types" />
 
+import { gpuAdapter, timerExtension } from '../requirements.ts';
 import { now } from './runtime.ts';
 
 let shared: Promise<GPUDevice> | undefined;
 
 /** The WebGPU device GPU benches share, created once with timestamp queries. */
 export function gpuDevice(): Promise<GPUDevice> {
-  return (shared ??= (async () => {
-    const adapter = await (globalThis as any).navigator?.gpu?.requestAdapter();
-    if (!adapter) {
-      throw new Error('WebGPU is unavailable here. GPU benches run with --runtime chrome or webkit.');
-    }
-    if (!adapter.features.has('timestamp-query')) {
-      throw new Error('This WebGPU adapter has no timestamp queries, which GPU timing needs.');
-    }
-    return adapter.requestDevice({ requiredFeatures: ['timestamp-query'] });
-  })());
+  return (shared ??= gpuAdapter(true).then((adapter) =>
+    adapter.requestDevice({ requiredFeatures: ['timestamp-query'] })
+  ));
 }
 
 /** Texture views are opaque after creation. Remember the extent of the selected mip. */
@@ -322,8 +316,8 @@ export async function probeGpuRate(device: GPUDevice): Promise<number> {
 }
 
 /** Read GPU timestamps only after the last frame so the render queue stays asynchronous. */
-export function webglTimer(gl: WebGL2RenderingContext) {
-  const ext = gl.getExtension('EXT_disjoint_timer_query_webgl2');
+export function webglTimer(gl: WebGL2RenderingContext, required: boolean) {
+  const ext = timerExtension(gl, required);
   if (!ext) return;
   const queries: WebGLQuery[] = [];
   gl.getParameter(ext.GPU_DISJOINT_EXT);

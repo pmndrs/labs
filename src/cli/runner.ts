@@ -4,7 +4,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { resolve as resolveModule } from 'import-meta-resolve';
 import { pairFrameProbes } from '../calibration.ts';
 import type { Inspection } from '../bench/types.ts';
-import { fullBlockCount, type LabsConfig } from '../config.ts';
+import { fullBlockCount, type LabsConfig, type Runtime } from '../config.ts';
 import { RuntimeLaunchError } from '../runtime-error.ts';
 import { collectDiagnostics, emptyDiagnostics, printReportBox, printRunSummary } from '../report.ts';
 import {
@@ -51,7 +51,12 @@ import { type Checkout, captureGitInfo, openSide, repoRoot } from './worktree.ts
 
 function freqSample(workerResult: WorkerResult, file: string): FreqSample {
   const runFreq = workerResult.context.cpu.freq;
-  return { file, runFreq, postFreq: workerResult.environment?.postFreq ?? runFreq };
+  return {
+    file,
+    runtime: workerResult.context.runtime,
+    runFreq,
+    postFreq: workerResult.environment?.postFreq ?? runFreq,
+  };
 }
 
 const WORKER_EXT = import.meta.url.endsWith('.ts') ? 'ts' : 'mjs';
@@ -253,6 +258,7 @@ class Collection {
       }
     }
 
+    if (this.hardware.runtime !== workerResult.context.runtime) this.hardware.runtime = 'mixed';
     for (const trial of workerResult.benchmarks)
       for (const run of trial.runs) this.inspections.push(run.inspection);
     this.envData.push(freqSample(workerResult, file));
@@ -273,6 +279,7 @@ class Collection {
         runs: trial.runs.map((run) => ({
           name: run.name,
           args: run.args,
+          ...(run.skipped ? { skipped: run.skipped } : {}),
           ...(run.stats ? { stats: trimStats(run.stats) } : {}),
           ...(run.error !== undefined ? { error: run.error } : {}),
         })),
@@ -415,36 +422,18 @@ export async function runCLI(args: string[]) {
     : blocksFlag !== undefined
       ? Number(blocksFlag)
       : fullBlockCount(config.blocks ?? 8);
-  const runtime = flagValue(benchArgs, '--runtime') ?? config.runtime ?? 'node';
-  if (
-    runtime !== 'node' &&
-    runtime !== 'chrome' &&
-    runtime !== 'bun' &&
-    runtime !== 'firefox' &&
-    runtime !== 'webkit'
-  ) {
-    error(`Invalid runtime "${runtime}". Expected node, chrome, bun, firefox, or webkit`);
+  const requested = flagValue(benchArgs, '--runtime');
+  const routes = Object.entries(config.environments ?? {});
+  for (const runtime of [requested, config.runtime, ...Object.values(config.environments ?? {})]) {
+    if (runtime !== undefined && !['node', 'bun', 'chrome', 'firefox', 'webkit'].includes(runtime))
+      error(`Invalid runtime "${runtime}". Expected node, chrome, bun, firefox, or webkit`);
   }
-  if (inspecting && runtime !== 'node')
+  // In a routed suite --runtime selects files. In a single-runtime suite it overrides the default.
+  const override = routes.length ? undefined : (requested as Runtime | undefined);
+  const fallback = override ?? config.runtime ?? 'node';
+  const filter = routes.length ? (requested ?? (inspecting ? 'node' : undefined)) : undefined;
+  if (inspecting && (filter ?? fallback) !== 'node')
     error('labs inspect reads V8 logs and only supports the node runtime');
-  if (runtime !== 'node' && config.counters) {
-    error('Hardware counters are only supported with the node runtime');
-  }
-
-  const benchTune: WorkerTune = {
-    blockTime: config.blockTime,
-    minSamples: config.minSamples,
-    gc: typeof config.gc === 'boolean' ? config.gc : (config.gc?.[runtime] ?? true),
-    heap: config.heap,
-    blocks,
-    runtime,
-    chrome: config.chrome,
-    firefox: config.firefox,
-    webkit: config.webkit,
-    bun: config.bun,
-    snapshotTolerance: config.snapshotTolerance,
-    counters: config.counters && resolveCounters(config.counters, configPath),
-  };
 
   const description = flagValue(benchArgs, '-m') ?? flagValue(benchArgs, '--message');
   const setAsBaseline = benchArgs.includes('--baseline') || benchArgs.includes('-b');
@@ -498,13 +487,23 @@ export async function runCLI(args: string[]) {
       };
   const reference = againstSpec ? side(open(againstSpec)) : undefined;
   const sides = reference ? [candidate, reference] : [candidate];
-  const { selected, tagEnv } = selectBenchFiles(
+  const { selected: filesToRun, tagEnv } = selectBenchFiles(
     sides.map((side) => side.benchDir),
     config.benchMatch,
     relative(benchDir, labsDir),
     positionals.flatMap((arg) => arg.split(/\s+/).filter(Boolean)),
     !!reference || shouldCompare
   );
+  const selected = filesToRun.flatMap((file) => {
+    const route = routes.find(([glob]) => posix.matchesGlob(file, glob.replace(/^(?:\.\/)+/, '')));
+    const runtime = route?.[1] ?? fallback;
+    return filter && runtime !== filter ? [] : [{ file, runtime }];
+  });
+  if (filesToRun.length && !selected.length) error('No bench files selected for ' + filter);
+  if (config.counters && selected.some(({ runtime }) => runtime !== 'node'))
+    error('Hardware counters are only supported with the node runtime');
+  const runtimes = new Set(selected.map(({ runtime }) => runtime));
+  const runtimeLabel = runtimes.size > 1 ? 'mixed' : (selected[0]?.runtime ?? fallback);
   if (!interactive) console.log(`${CYAN}labs${RESET}`);
 
   const git = candidate.git;
@@ -545,9 +544,11 @@ export async function runCLI(args: string[]) {
   const entryName = (f: string, s: Side) => (reference ? `${f} ${gitHint(s.git!)}` : f);
   const progress = createProgress(
     saveName,
-    selected.flatMap((f) => sides.map((s) => entryName(f, s))),
+    selected.flatMap(({ file, runtime }) =>
+      sides.map((s) => (runtimeLabel === 'mixed' ? runtime + ' ' : '') + entryName(file, s))
+    ),
     Date.now(),
-    runtime
+    runtimeLabel
   );
   const view = interactive
     ? new LiveView(process.stdout, (columns, rows) =>
@@ -565,7 +566,14 @@ export async function runCLI(args: string[]) {
       : undefined;
   view?.start();
   if (checkouts.length) process.once('SIGINT', () => process.exit(130));
-  for (const [index, f] of selected.entries()) {
+  for (const [index, { file: f, runtime }] of selected.entries()) {
+    const benchTune: WorkerTune = {
+      ...config,
+      blocks,
+      runtime,
+      gc: typeof config.gc === 'boolean' ? config.gc : (config.gc?.[runtime] ?? true),
+      counters: config.counters && resolveCounters(config.counters, configPath),
+    };
     const bunConfigs: string[] = [];
     const absent: string[] = [];
     const jobs: Array<{ side: Side; entry: number; spec: WorkerSpec; resultFile: string }> = [];
@@ -656,7 +664,10 @@ export async function runCLI(args: string[]) {
       const statuses = saved.benchmarks.map((trial): BenchStatus => {
         const runs = trial.runs.map((run) => runStatus(trial, run, noop, config.minDelta));
         return (
-          runs.find((run) => run.symbol === '✗') ?? runs.find((run) => run.symbol === '⚠') ?? runs[0]
+          runs.find((run) => run.symbol === '✗') ??
+          runs.find((run) => run.symbol === '⚠') ??
+          runs.find((run) => run.symbol === '–') ??
+          runs[0]
         );
       });
       finishFile(progress, entry, Date.now(), { statuses });
@@ -722,13 +733,14 @@ export async function runCLI(args: string[]) {
       diagnostics,
     };
     if (!interactive) return printReportBox(input);
-    const counts = { passed: 0, warned: 0, failed: 0 };
+    const counts = { passed: 0, warned: 0, failed: 0, skipped: 0 };
     for (const file of files)
       for (const trial of file.benchmarks)
         for (const run of trial.runs) {
           const { symbol } = runStatus(trial, run, (file.context ?? noop)?.noop, config.minDelta);
           if (symbol === '✗') counts.failed++;
           else if (symbol === '✓') counts.passed++;
+          else if (symbol === '–') counts.skipped++;
           else counts.warned++;
         }
     printRunSummary({ ...input, counts });
@@ -779,7 +791,10 @@ export async function runCLI(args: string[]) {
   if (shouldSave) {
     saveResult(labsDir, result);
     const isFirstSave = !quick && !getBaseline(labsDir);
-    if ((setAsBaseline || isFirstSave) && !checksFailed) {
+    const incomplete =
+      checksFailed ||
+      files.some((file) => file.benchmarks.some((trial) => trial.runs.some((run) => run.skipped)));
+    if ((setAsBaseline || isFirstSave) && !incomplete) {
       setBaseline(labsDir, saveName);
       markedBaseline = true;
     }
@@ -787,7 +802,7 @@ export async function runCLI(args: string[]) {
     const details = [
       markedBaseline ? `${CYAN}baseline${RESET}` : '',
       `${files.length} file${files.length !== 1 ? 's' : ''}`,
-      checksFailed && (setAsBaseline || isFirstSave) ? `${RED}not set as baseline${RESET}` : '',
+      incomplete && (setAsBaseline || isFirstSave) ? `${RED}not set as baseline${RESET}` : '',
     ]
       .filter(Boolean)
       .join(', ');

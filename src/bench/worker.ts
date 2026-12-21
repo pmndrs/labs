@@ -374,7 +374,7 @@ function mergeCase(parts: CaseBlock[]): Run {
   const { run } = parts[0];
   const stats: Stats[] = [];
   for (const { run: block } of parts) {
-    if (block.error !== undefined) return block;
+    if (block.skipped || block.error !== undefined) return block;
     if (!block.stats)
       return {
         ...run,
@@ -516,12 +516,14 @@ function makeBlockExecutor(
         if (cases.some((c) => c.parts.length <= block && (!block || plans[c.only]))) continue;
         const runs = cases.map((c) => c.parts[block]?.run);
         const failed = runs.find((r) => r?.error !== undefined);
+        const skipped = runs.find((r) => r?.skipped)?.skipped;
         emit({
           type: 'block',
           index,
           block,
           duration,
           ...(runs.length === 1 && run.stats ? { median: run.stats.p50 } : {}),
+          ...(skipped && !failed ? { skipped } : {}),
           ...(failed
             ? { error: String((failed.error as { message?: unknown })?.message ?? failed.error) }
             : {}),

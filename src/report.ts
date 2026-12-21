@@ -219,11 +219,13 @@ export function printReportBox(input: ReportInput): void {
 
 /** Short closing summary for interactive runs, where the report view holds the details. */
 export function printRunSummary(
-  input: ReportInput & { counts: { passed: number; warned: number; failed: number } }
+  input: ReportInput & {
+    counts: { passed: number; warned: number; failed: number; skipped?: number };
+  }
 ): void {
   const { envData, saveMsg, blocks, minDelta, diagnostics, counts } = input;
   const rows: Array<[string, string]> = [];
-  const total = counts.passed + counts.warned + counts.failed;
+  const total = counts.passed + counts.warned + counts.failed + (counts.skipped ?? 0);
   rows.push([
     'Benches',
     [
@@ -231,6 +233,7 @@ export function printRunSummary(
       counts.warned
         ? `${YELLOW}${counts.warned} warning${counts.warned === 1 ? '' : 's'}${RESET}`
         : '',
+      counts.skipped ? `${DIM}${counts.skipped} skipped${RESET}` : '',
       counts.passed ? `${GREEN}${counts.passed} passed${RESET}` : '',
     ]
       .filter(Boolean)
@@ -342,6 +345,7 @@ function replayTrial(trial: SavedBenchmarkTrial): Trial {
       name: run.name,
       args: run.args,
       stats: run.stats as Stats | undefined,
+      skipped: run.skipped,
       error: run.error,
     })),
   };

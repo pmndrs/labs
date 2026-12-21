@@ -51,14 +51,27 @@ export function runJson(result: SavedResult, config: LabsConfig, saved: boolean)
           const stats = run.stats;
           return {
             file: file.file,
+            runtime: file.context?.runtime ?? result.hardware.runtime,
             group: trial.groupName ?? '',
             name: run.name || trial.alias || 'anonymous',
-            status: status.symbol === '✓' ? 'passed' : status.symbol === '✗' ? 'failed' : 'warning',
+            status: run.skipped
+              ? 'skipped'
+              : status.symbol === '✓'
+                ? 'passed'
+                : status.symbol === '✗'
+                  ? 'failed'
+                  : 'warning',
             problem: status.problem ?? null,
             message: status.message,
             advice: status.advice,
             minDetectableChange: status.minDetectableChange ?? null,
-            clock: stats?.frames ? 'frames' : stats?.kind === 'gpu' ? 'gpu' : 'cpu',
+            clock: run.skipped
+              ? null
+              : stats?.frames
+                ? 'frames'
+                : stats?.kind === 'gpu'
+                  ? 'gpu'
+                  : 'cpu',
             ...(stats?.frames
               ? { frames: { ...stats.frames, summary: summarizeFrames(stats.frames) } }
               : {}),

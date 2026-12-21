@@ -54,6 +54,7 @@ export interface SavedStats {
 }
 
 export interface WorkerBenchmarkRun {
+  skipped?: string;
   stats?: Stats;
   inspection?: Inspection;
   name: string;
@@ -76,6 +77,7 @@ export interface WorkerBenchmarkTrial {
 }
 
 export interface SavedBenchmarkRun {
+  skipped?: string;
   stats?: SavedStats;
   name: string;
   args: Record<string, any>;
@@ -131,6 +133,7 @@ export interface SavedFile {
 }
 
 export interface FreqSample {
+  runtime?: string | null;
   file: string;
   runFreq: number;
   postFreq: number;
@@ -178,7 +181,11 @@ export function arePaired(a: SavedResult, b: SavedResult): boolean {
     !!y &&
     x.length === y.length &&
     x.every(
-      (s, i) => s.file === y[i].file && s.runFreq === y[i].runFreq && s.postFreq === y[i].postFreq
+      (s, i) =>
+        s.file === y[i].file &&
+        s.runtime === y[i].runtime &&
+        s.runFreq === y[i].runFreq &&
+        s.postFreq === y[i].postFreq
     );
   return (
     same(a.environment?.paired, b.environment?.freqs) &&

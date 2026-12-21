@@ -5,7 +5,7 @@
  */
 
 // Node benchmarks can install a DOM, including through a preload.
-const hostWindow = globalThis.process?.versions?.node ? undefined : globalThis.window;
+export const hostWindow = globalThis.process?.versions?.node ? undefined : globalThis.window;
 
 /** Whether the terminal supports ANSI colors (`FORCE_COLOR` / `NO_COLOR`). */
 export function colors(): any {

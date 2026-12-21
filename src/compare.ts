@@ -43,7 +43,8 @@ export const checkHardwareMatch: EnvironmentCheck = (baseline, candidate) => {
   const mismatches: string[] = [];
   if (hw1.cpu !== hw2.cpu) mismatches.push(`CPU: "${hw1.cpu}" vs "${hw2.cpu}"`);
   if (hw1.arch !== hw2.arch) mismatches.push(`arch: ${hw1.arch} vs ${hw2.arch}`);
-  if (hw1.runtime !== hw2.runtime) mismatches.push(`runtime: ${hw1.runtime} vs ${hw2.runtime}`);
+  if (hw1.runtime !== hw2.runtime && hw1.runtime !== 'mixed' && hw2.runtime !== 'mixed')
+    mismatches.push(`runtime: ${hw1.runtime} vs ${hw2.runtime}`);
   if (mismatches.length > 0) return { ok: false, reason: mismatches.join(', ') };
   return { ok: true };
 };
@@ -79,17 +80,16 @@ function assessClock(baseline: SavedResult, candidate: SavedResult, paired: bool
     }
   }
 
-  let bFreq = 0;
-  let cFreq = 0;
-  if (bFreqs.length > 0 && cFreqs.length > 0) {
-    bFreq = medianFreq(bFreqs);
-    cFreq = medianFreq(cFreqs);
-  } else {
-    bFreq = baseline.hardware.freq;
-    cFreq = candidate.hardware.freq;
-  }
-
-  if (bFreq > 0 && cFreq > 0) {
+  const medians = (result: SavedResult, samples: FreqSample[]) => {
+    const { runtime, freq } = result.hardware;
+    if (!samples.length) return new Map([[runtime, freq]]);
+    const groups = Map.groupBy(samples, (s) => s.runtime ?? runtime);
+    return new Map(Array.from(groups, ([name, group]) => [name, medianFreq(group)]));
+  };
+  const candidateRates = medians(candidate, cFreqs);
+  for (const [runtime, bFreq] of medians(baseline, bFreqs)) {
+    const cFreq = candidateRates.get(runtime);
+    if (!cFreq || bFreq <= 0) continue;
     const diff = Math.abs(bFreq - cFreq) / ((bFreq + cFreq) / 2);
     if (diff > CPU_DRIFT_LIMIT) {
       stable = false;
@@ -199,7 +199,12 @@ type LegacyTrial = {
   groupName?: string;
   stats?: { samples?: number[]; p99?: number };
   error?: unknown;
-  runs?: Array<{ name?: string; stats?: { samples?: number[]; p99?: number }; error?: unknown }>;
+  runs?: Array<{
+    name?: string;
+    skipped?: string;
+    stats?: { samples?: number[]; p99?: number };
+    error?: unknown;
+  }>;
 };
 
 type ComparableTrial = SavedResult['files'][number]['benchmarks'][number] | LegacyTrial;
@@ -242,7 +247,10 @@ function trialRuns(trial: ComparableTrial): Array<IndexEntry & { name: string }>
   });
 
   if (Array.isArray(runs) && runs.length > 0) {
-    return runs.map((run) => fromStats(run?.name ?? alias, run?.stats, run?.error, run?.args));
+    return runs.map((run) => ({
+      ...fromStats(run?.name ?? alias, run?.stats, run?.error, run?.args),
+      skipped: run?.skipped,
+    }));
   }
 
   return [fromStats(alias, (trial as any).stats, (trial as any).error)];
@@ -258,6 +266,7 @@ function errorMessage(error: unknown): string {
 // ─── Index helpers ───────────────────────────────────────────────────────────
 
 interface IndexEntry {
+  skipped?: string;
   argsDigest?: string | null;
   frames?: FrameProfile;
   p99: number;
@@ -315,13 +324,14 @@ function typicalTime(entry: IndexEntry): number {
 }
 
 interface IndexedCase extends IndexEntry {
+  runtime?: string | null;
   key: BenchKey;
   duplicate?: boolean;
 }
 
 function buildIndex(result: SavedResult | undefined) {
   const cases = new Map<string, IndexedCase>();
-  for (const { file, benchmarks } of result?.files ?? []) {
+  for (const { file, benchmarks, context } of result?.files ?? []) {
     for (const trial of benchmarks) {
       for (const run of trialRuns(trial)) {
         const id = caseId(trial.groupName, run.name, file);
@@ -331,7 +341,7 @@ function buildIndex(result: SavedResult | undefined) {
           previous.error ??= run.error;
         } else {
           const key = { file, group: trial.groupName ?? trial.alias, name: run.name };
-          cases.set(id, { key, ...run });
+          cases.set(id, { key, ...run, runtime: context?.runtime ?? result?.hardware.runtime });
         }
       }
     }
@@ -422,6 +432,8 @@ function compareTimings(
 ): BenchResult {
   const { key } = run;
   const skip = (reason: string): SkippedBench => ({ kind: 'skipped', key, reason });
+  if (base.runtime !== run.runtime)
+    return skip(`Benchmark runtime differs (${base.runtime} vs ${run.runtime})`);
   if (!base.frames && (!base.clock || !run.clock))
     return skip('Cannot verify the timing source ✦ record the benchmark again');
   if (base.clock !== run.clock) return skip('Cannot compare CPU and GPU timings');
@@ -571,6 +583,14 @@ export function compare(
         check: isAssertionError(base?.error) || isAssertionError(run?.error),
         message: errors.join(' ✦ '),
       });
+    } else if (base?.skipped || run?.skipped) {
+      const reason = [
+        base?.skipped && 'baseline ✦ ' + base.skipped,
+        run?.skipped && 'candidate ✦ ' + run.skipped,
+      ]
+        .filter(Boolean)
+        .join(' ✦ ');
+      benches.push({ kind: 'skipped', key, reason });
     } else if (base && run) {
       const issue = checkWorkload(base, run, config.snapshotTolerance);
       if (issue) benches.push(issue);
