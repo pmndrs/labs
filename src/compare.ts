@@ -453,7 +453,7 @@ function compareTimings(
     return skip('GC observation during sampling differs between runs');
   if (base.batch !== undefined && run.batch !== undefined && base.batch !== run.batch)
     return skip(
-      `sampling changed from ${base.batch ? 'batched to unbatched' : 'unbatched to batched'}. Pin the same mode with .batch() to compare timings.`
+      `sampling changed from ${base.batch ? 'batched to unbatched' : 'unbatched to batched'}. Set the same batch option to compare timings.`
     );
 
   const warnings: string[] = [];

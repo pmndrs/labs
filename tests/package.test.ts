@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { build } from 'tsdown';
 import { expect, it } from 'vitest';
 
-it('type checks CPU benchmarks without browser libraries in the consumer config', async () => {
+it('type checks benchmarks without browser libraries in the consumer config', async () => {
   const root = join(import.meta.dirname, '..');
   const cwd = mkdtempSync(join(tmpdir(), 'labs-consumer-'));
   try {
@@ -19,9 +19,17 @@ it('type checks CPU benchmarks without browser libraries in the consumer config'
     writeFileSync(
       join(cwd, 'cpu.mts'),
       `
-      import { bench } from '@pmndrs/labs'
+      import { bench, ms } from '@pmndrs/labs'
       bench('add', () => 1 + 2)
-      bench.frames('simulation', function* () { yield () => {} }).hz('uncapped')
+      bench('pop', { batch: true }, function* () {
+        yield { input: () => [1], step: ({ input }) => input.pop() }
+      })
+      bench.frames('simulation', { hz: 'uncapped' }, function* () {
+        yield { input: ({ progress }) => progress, step: ({ input }) => ({ distance: input * 2 }) }
+      })
+      bench.gpu('render', { metric: 'renderGpu' }, function* () {
+        yield { input: ({ progress }) => progress, step: ({ input }) => ({ renderGpu: ms(1 + input * 2) }) }
+      })
     `
     );
     const result = spawnSync(

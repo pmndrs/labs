@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { measure, B, bench, group, run } from '../src/bench/index.ts';
+import { bench, group } from '../src/index.ts';
+import { measure, B, run } from '../src/bench/index.ts';
 
 const fast = { min_cpu_time: 1, min_samples: 12 } as const;
 
@@ -165,11 +166,11 @@ describe('measuring work', () => {
       (work: () => void) =>
         function* () {
           yield {
-            bench: (value: number) => {
+            step: ({ input: value }: { input: number }) => {
               expect(value).toBe(42);
               work();
             },
-            0: () => 42,
+            input: () => 42,
           };
         },
     ];
@@ -205,11 +206,11 @@ describe('measuring work', () => {
     const stats = await measure(
       function* () {
         yield {
-          0: () => {
+          input: () => {
             clock += 5000;
             return [1];
           },
-          bench: (items: number[]) => {
+          step: ({ input: items }: { input: number[] }) => {
             clock += 10;
             expect(items.pop()).toBe(1);
           },
@@ -293,7 +294,7 @@ describe('sample lifecycle', () => {
 
         yield {
           [hook]: fill,
-          bench: () => {
+          step: () => {
             while (queue.length) {
               queue.pop();
               clock += 10;
@@ -345,7 +346,7 @@ describe('sample lifecycle', () => {
           });
           return calls;
         },
-        bench() {
+        step() {
           expect(ready).toBe(true);
           calls++;
           clock += 10;
@@ -374,9 +375,13 @@ describe('sample lifecycle', () => {
   });
 
   it.each(['before', 'after'] as const)('rejects concurrent calls with %s', async (hook) => {
-    const benchmark = new B('concurrent work', function* () {
-      yield { [hook]: () => {}, bench: () => {}, concurrency: 2 };
-    });
+    const benchmark = new B(
+      'concurrent work',
+      function* () {
+        yield { [hook]: () => {}, step: () => {} };
+      },
+      { concurrency: 2 }
+    );
     await expect(benchmark.run(true)).rejects.toThrow('expected concurrency: 1');
   });
 });
@@ -405,9 +410,9 @@ describe('composing a benchmark suite', () => {
   });
 
   it('runs grouped and parameterized benchmarks with readable names', async () => {
-    void group('arrays', () => {
+    group('arrays', () => {
       bench('create', () => []);
-      bench('fill $size', () => []).args('size', [10, 100]);
+      bench('fill $size', { args: { size: [10, 100] } }, () => []);
     });
 
     const result = await run({ format: 'quiet', tune: fast, calibrate: fast });

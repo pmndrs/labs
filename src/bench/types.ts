@@ -1,6 +1,6 @@
 /// <reference lib="dom" />
 /// <reference types="@webgpu/types" />
-import type { Step, StepState, StepResult } from './measurements.ts';
+import type { StepYield, StepState, StepResult } from './measurements.ts';
 
 /**
  * Measurement decisions made once by a pilot block and replayed verbatim by
@@ -212,27 +212,39 @@ export interface BenchState {
   gpu: Promise<GPUDevice>;
   fresh: (code: string) => string;
 }
-type CpuYield = (() => unknown) | ({ bench: (...args: any[]) => unknown } & Record<string, unknown>);
-export type GeneratorBench = (
+type CpuYield<Input> =
+  | (() => unknown)
+  | {
+      input: () => Input | PromiseLike<Input>;
+      step: (sample: { input: Input }) => unknown;
+    }
+  | {
+      input?: never;
+      step: () => unknown;
+      before?: () => unknown;
+      after?: () => unknown;
+      snapshot?: () => unknown;
+    };
+export type GeneratorBench<Input = unknown> = (
   state: BenchState
 ) =>
-  | Generator<CpuYield, { snapshot: unknown } | void, any>
-  | AsyncGenerator<CpuYield, { snapshot: unknown } | void, any>;
+  | Generator<CpuYield<Input>, { snapshot: unknown } | void, any>
+  | AsyncGenerator<CpuYield<Input>, { snapshot: unknown } | void, any>;
 
 /** What a GPU bench's generator receives: the shared device and a shader cache buster. */
 export interface GpuState extends StepState {
   device: GPUDevice;
 }
 /** A compute or render pass timed by WebGPU timestamp queries. */
-export type GpuYield = import('./lib/gpu.ts').GpuPass<void, void> & Record<string, unknown>;
+export type GpuYield = import('./lib/gpu.ts').GpuPass<void, void>;
 export type GpuGeneratorBench<Input = unknown> = (
   state: GpuState
 ) =>
-  | Generator<GpuYield | Step<Input>, StepResult | void, void>
-  | AsyncGenerator<GpuYield | Step<Input>, StepResult | void, void>;
+  | Generator<GpuYield | StepYield<Input>, StepResult | void, void>
+  | AsyncGenerator<GpuYield | StepYield<Input>, StepResult | void, void>;
 
 export interface MeasureOptions {
-  $frames?: import('./frames.ts').FrameOptions<unknown>;
+  $frames?: import('./frames.ts').FrameOptions;
   now?: () => number;
   sample_gc?: boolean;
   heap?: (() => number) | null | false;

@@ -61,7 +61,7 @@ describe.each([
         `import { assert, bench, group } from '@pmndrs/labs';
         group('dom @browser', () => {
           bench('polluter', () => { document.body.dataset.polluted = 'yes'; return 1; });
-          bench('element $text', async function* (state) {
+          bench('element $text', { args: { text: ['one', 'two'] } }, async function* (state) {
             assert(!document.body.dataset.polluted);
             assert(globalThis.crossOriginIsolated);
             assert(typeof globalThis.__LABS_GC_OBSERVER === 'function');
@@ -71,8 +71,8 @@ describe.each([
             const result = yield async () => element.textContent.toUpperCase();
             assert.equal(result, state.get('text').toUpperCase());
             return { snapshot: result };
-          }).args('text', ['one', 'two']);
-          bench('plain', () => document.body.tagName).gc(false);
+          });
+          bench('plain', { gc: false }, () => document.body.tagName);
         });
         bench('filtered @other', () => { throw new Error('unexpected benchmark'); });`,
         { runtime: 'node' }

@@ -3,7 +3,6 @@ export { do_not_optimize } from './lib/runtime.ts';
 import { COLOR_NAMES } from '../utils/ansi.ts';
 import { formatNs } from '../utils/units.ts';
 import { arch, colors, cpu, runtime, version } from './env.ts';
-import type { StepOptions } from './measurements.ts';
 import type { FrameOptions } from './frames.ts';
 import { measure } from './lib/measure.ts';
 import { checkRequirements, type Requirement, Unavailable } from './requirements.ts';
@@ -19,14 +18,25 @@ import {
   isAssertionError,
 } from './types.ts';
 
-let FLAGS = 0;
+let compactByDefault = false;
 let $counters: any = null;
 let COLLECTIONS: Collection[] = [{ id: 0, name: null, types: [], trials: [] }];
 
-export const flags = {
-  compact: 1 << 0,
-  baseline: 1 << 1,
-};
+export interface CommonBenchOptions {
+  args?: Record<string, readonly unknown[]>;
+  requires?: readonly Requirement[];
+  gc?: boolean;
+  baseline?: boolean;
+  compact?: boolean;
+  highlight?: string | false;
+}
+
+export interface BenchOptions extends CommonBenchOptions {
+  batch?: boolean;
+  heap?: boolean;
+  counters?: boolean;
+  concurrency?: number;
+}
 
 /**
  * Tune overrides that replay a pilot block's plan exactly: the batching
@@ -47,106 +57,44 @@ function planOverrides(plan?: BlockPlan): Record<string, unknown> {
 }
 
 export class B {
-  f: ((...args: any[]) => any) | null = null;
-  _args: Record<string, any[]> = {};
-  _name: string = '';
-  _group: number = 0;
-  _batch?: boolean;
-  _gc = true;
-  _gpu = false;
-  _steps?: StepOptions<unknown>;
-  private _requires: Requirement[] = [];
-  _frames?: FrameOptions<unknown>;
-
-  flags: number = FLAGS;
-  _highlight: string | false = false;
+  readonly f: (...args: any[]) => any;
+  readonly _name: string;
+  readonly mode: 'cpu' | 'gpu' | 'frames';
+  readonly options: BenchOptions & FrameOptions;
+  readonly _args: Trial['args'] = {};
+  _group = 0;
 
   constructor(name: string, gen: GeneratorBench);
-  constructor(name: string, fn: (...args: any[]) => any);
-  constructor(name: string, f: any) {
-    this.f = f;
-    this.name(name);
-    if (!kind(f)) throw new TypeError('expected generator or one-shot function');
-  }
-
-  name(name: string, color: string | false = false): this {
-    return ((this._name = name), this.highlight(color), this);
-  }
-
-  /** Hand the generator a WebGPU device and let it yield passes timed on the GPU. */
-  gpu(): this {
-    return ((this._gpu = true), this);
-  }
-
-  /** Skip this benchmark when the selected runtime lacks a required capability. */
-  requires(...needs: Requirement[]): this {
-    this._requires.push(...needs);
-    return this;
-  }
-
-  /** Pin the sampling mode for every case of this benchmark. */
-  batch(enabled = true): this {
-    if (typeof enabled !== 'boolean') throw new TypeError('expected batch to be a boolean');
-    this._batch = enabled;
-    return this;
-  }
-
-  /** Observe GC during sampling. Heap estimation runs separately afterward. */
-  gc(gc = true): this {
-    if ('boolean' !== typeof gc) throw new TypeError('expected gc to be a boolean');
-    return ((this._gc = gc), this);
-  }
-
-  highlight(color: string | false = false): this {
-    if (!color) return ((this._highlight = false), this);
-    if (!COLOR_NAMES.includes(color)) throw new TypeError('invalid highlight color');
-    return ((this._highlight = color), this);
-  }
-
-  compact(bool = true): this {
-    if (bool) return ((this.flags |= flags.compact), this);
-    if (!bool) return ((this.flags &= ~flags.compact), this);
-    return this;
-  }
-
-  baseline(bool = true): this {
-    if (bool) return ((this.flags |= flags.baseline), this);
-    if (!bool) return ((this.flags &= ~flags.baseline), this);
-    return this;
-  }
-
-  range(name: string, s: number, e: number, m = 8): this {
-    const arr: number[] = [];
-    for (let o = s; o <= e; o *= m) arr.push(Math.min(o, e));
-    if (!arr.includes(e)) arr.push(e);
-    return this.args(name, arr);
-  }
-
-  dense_range(name: string, s: number, e: number, a = 1): this {
-    const arr: number[] = [];
-    for (let o = s; o <= e; o += a) arr.push(o);
-    if (!arr.includes(e)) arr.push(e);
-    return this.args(name, arr);
-  }
-
-  args(name: any, args?: any): this {
-    if (name === null) return (delete this._args.x, this);
-    if (Array.isArray(name)) return ((this._args.x = name), this);
-    if (null === args && 'string' === typeof name) return (delete this._args[name], this);
-    if (Array.isArray(args) && 'string' === typeof name) return ((this._args[name] = args), this);
-
-    if (null !== name && 'object' === typeof name) {
-      for (const key in name) {
-        const v = name[key];
-        if (v == null) delete this._args[key];
-        else if (Array.isArray(v)) this._args[key] = v;
-        else throw new TypeError('invalid arguments map value');
-      }
-
-      return this;
+  constructor(
+    name: string,
+    fn: (...args: any[]) => any,
+    options?: BenchOptions & FrameOptions,
+    mode?: B['mode']
+  );
+  constructor(
+    name: string,
+    fn: (...args: any[]) => any,
+    options: BenchOptions & FrameOptions = {},
+    mode: B['mode'] = 'cpu'
+  ) {
+    if (!kind(fn)) throw new TypeError('expected generator or one-shot function');
+    if ('input' in options) throw new TypeError('Yield { input, step } to define benchmark inputs');
+    const { highlight, args, concurrency } = options;
+    if (concurrency !== undefined && (!Number.isSafeInteger(concurrency) || concurrency < 1))
+      throw new RangeError('Expected a positive concurrency');
+    for (const key of ['batch', 'gc', 'heap', 'counters'] as const) {
+      if (options[key] !== undefined && typeof options[key] !== 'boolean')
+        throw new TypeError('expected ' + key + ' to be a boolean');
     }
-
-    throw new TypeError('invalid arguments');
+    if (highlight && !COLOR_NAMES.includes(highlight)) throw new TypeError('invalid highlight color');
+    for (const [key, values] of Object.entries(args ?? {})) {
+      if (!Array.isArray(values)) throw new TypeError('invalid arguments map value');
+      this._args[key] = [...values];
+    }
+    this.f = fn;
+    this._name = name;
+    this.options = { compact: compactByDefault, ...options };
+    this.mode = mode;
   }
 
   *_names(): Generator<string> {
@@ -188,41 +136,47 @@ export class B {
     plans?: Array<BlockPlan | undefined>,
     only?: number
   ): Promise<Trial> {
-    const gcMode = _tune.sample_gc === false ? false : this._gc;
+    const { gc, batch, requires, baseline, highlight, compact, heap, counters, concurrency } =
+      this.options;
+    const gcMode = _tune.sample_gc !== false && gc !== false;
+    const gpu = this.mode === 'gpu';
+    const frames = this.mode === 'frames' ? this.options : undefined;
     const args = Object.keys(this._args);
     const kind = 0 === args.length ? 'static' : 1 === args.length ? 'args' : 'multi-args';
 
     const tune = {
-      $counters,
       ..._tune,
-      batch: this._batch ?? _tune.batch,
-      $gpu: this._gpu,
-      $gpuOptions: this._gpu ? this._steps : undefined,
-      $frames: this._frames,
+      $counters: counters === false ? false : (_tune.$counters ?? $counters),
+      concurrency: concurrency ?? _tune.concurrency,
+      batch: batch ?? _tune.batch,
+      $gpu: gpu,
+      $gpuOptions: gpu ? this.options : undefined,
+      $frames: frames,
       sample_gc: gcMode,
       // Allow browser adapters to skip collection when no native hook exists.
       gc: _tune.gc === false || 'function' === typeof _tune.gc ? _tune.gc : undefined,
 
-      heap: this._frames
-        ? false
-        : (_tune.heap ??
-          (await (async () => {
-            if ((globalThis.performance as any)?.memory) {
-              return () => (performance as any).memory.usedJSHeapSize;
-            }
-            // Bun exposes process memory and the last collection's heap, not live allocations.
-            if ((globalThis as any).Bun) return;
+      heap:
+        frames || heap === false
+          ? false
+          : (_tune.heap ??
+            (await (async () => {
+              if ((globalThis.performance as any)?.memory) {
+                return () => (performance as any).memory.usedJSHeapSize;
+              }
+              // Bun exposes process memory and the last collection's heap, not live allocations.
+              if ((globalThis as any).Bun) return;
 
-            try {
-              const _v8 = 'node:v8';
-              const { getHeapStatistics } = await import(_v8);
-              getHeapStatistics();
-              return () => {
-                const m = getHeapStatistics();
-                return m.used_heap_size + m.malloced_memory + m.external_memory;
-              };
-            } catch {}
-          })())),
+              try {
+                const _v8 = 'node:v8';
+                const { getHeapStatistics } = await import(_v8);
+                getHeapStatistics();
+                return () => {
+                  const m = getHeapStatistics();
+                  return m.used_heap_size + m.malloced_memory + m.external_memory;
+                };
+              } catch {}
+            })())),
     };
 
     const runs: Trial['runs'] = [];
@@ -231,9 +185,8 @@ export class B {
       runs.push(run);
       if (only !== undefined && only !== index) continue;
       try {
-        if (this._requires.length)
-          await checkRequirements(this._requires, this._gpu || this._frames?.metric === 'gpu');
-        run.stats = await measure(this.f!, {
+        if (requires?.length) await checkRequirements(requires, gpu || frames?.metric === 'gpu');
+        run.stats = await measure(this.f, {
           ...tune,
           ...(kind === 'static' ? {} : { args: run.args }),
           ...planOverrides(plans?.[index]),
@@ -251,62 +204,9 @@ export class B {
       alias: this._name,
       group: this._group,
       gcMode,
-      baseline: !!(this.flags & flags.baseline),
-      style: { highlight: this._highlight, compact: !!(this.flags & flags.compact) },
+      baseline: baseline ?? false,
+      style: { highlight: highlight ?? false, compact: compact ?? false },
     };
-  }
-}
-
-class StepTrial<Input> extends B {
-  override _steps: StepOptions<Input> = {};
-
-  warmup(count: number): this {
-    this._steps.warmup = count;
-    return this;
-  }
-
-  seed(value: number): this {
-    this._steps.seed = value;
-    return this;
-  }
-
-  metric(name: NonNullable<StepOptions<Input>['metric']>): this {
-    this._steps.metric = name;
-    return this;
-  }
-
-  /** Prepare one input per step before timing begins. */
-  input(make: (index: number, random: () => number) => Input): this {
-    this._steps.input = make;
-    return this;
-  }
-}
-
-export class GpuTrial<Input> extends StepTrial<Input> {
-  samples(count: number): this {
-    this._steps.samples = count;
-    return this;
-  }
-}
-
-export class FrameTrial<Input> extends StepTrial<Input> {
-  override _frames: FrameOptions<Input> = this._steps;
-
-  /** Target a live callback rate or run synchronous CPU steps back to back. */
-  hz(rate: number | 'uncapped'): this {
-    this._frames.hz = rate;
-    return this;
-  }
-
-  /** Set the simulation clock and budget for uncapped steps. */
-  stepHz(rate: number): this {
-    this._frames.stepHz = rate;
-    return this;
-  }
-
-  frames(count: number): this {
-    this._steps.samples = count;
-    return this;
   }
 }
 
@@ -332,16 +232,7 @@ export function group(name: any, f?: () => any): void | Promise<void> {
   return _c(f!, 'g', name);
 }
 
-export function bench(n: any, fn?: any): B {
-  if (typeof n === 'function') {
-    fn = n;
-    n = fn.name || 'anonymous';
-  }
-
-  return registerTrial(new B(n, fn));
-}
-
-export function registerTrial<T extends B>(trial: T): T {
+export function registerTrial(trial: B): B {
   const collection = COLLECTIONS[COLLECTIONS.length - 1];
   trial._group = collection.id;
   collection.trials.push(trial);
@@ -349,12 +240,12 @@ export function registerTrial<T extends B>(trial: T): T {
 }
 
 export function compact(f: () => any): void | Promise<void> {
-  const old = FLAGS;
-  FLAGS |= flags.compact;
+  const old = compactByDefault;
+  compactByDefault = true;
 
   const r = f();
-  if (!(r instanceof Promise)) FLAGS = old;
-  else return r.then(() => ((FLAGS = old), void 0));
+  if (!(r instanceof Promise)) compactByDefault = old;
+  else return r.then(() => ((compactByDefault = old), void 0));
 }
 
 const _c = (f: () => any, t: string, name: string | null = null): void | Promise<void> => {
@@ -418,9 +309,9 @@ export function blockJobs(
     name: trial._name || 'anonymous',
     group: registry[index]?.groupName ?? '',
     names: [...trial._names()],
-    gc: trial._gc !== false,
-    gpu: trial._gpu,
-    frames: !!trial._frames,
+    gc: trial.options.gc !== false,
+    gpu: trial.mode === 'gpu',
+    frames: trial.mode === 'frames',
   }));
 }
 
@@ -640,8 +531,8 @@ const formats = {
         bench = opts.observe(bench);
         benchmarks.push(bench);
         renderedTrials.push({
-          highlight: -1 === COLOR_NAMES.indexOf(trial._highlight) ? null : trial._highlight,
-          compact: !!(trial.flags & flags.compact),
+          highlight: bench.style.highlight || null,
+          compact: bench.style.compact,
           gcMode: bench.gcMode,
           bench,
         });

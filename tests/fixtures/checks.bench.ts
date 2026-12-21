@@ -16,7 +16,7 @@ group('checks', () => {
   bench('mutates', function* () {
     const state = { count: 0 };
     yield {
-      bench: () => {
+      step: () => {
         state.count++;
       },
       snapshot: () => state.count,

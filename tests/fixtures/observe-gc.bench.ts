@@ -3,15 +3,15 @@ import { gc } from '../../src/bench/lib/runtime.ts';
 
 const observe = (globalThis as any).__LABS_OBSERVE ?? process.env.LABS_OBSERVE === '1';
 
-bench('arithmetic', function* () {
+bench('arithmetic', { gc: observe }, function* () {
   let value = 1;
   yield () => {
     for (let i = 0; i < 64; i++) value = Math.imul(value ^ (value >>> 13), 1597334677);
     return value;
   };
-}).gc(observe);
+});
 
-bench('short-lived objects', function* () {
+bench('short-lived objects', { gc: observe }, function* () {
   const history = Array.from({ length: 8 });
   let cursor = 0;
   yield () => {
@@ -19,9 +19,9 @@ bench('short-lived objects', function* () {
     history[cursor++ % history.length] = values;
     return values;
   };
-}).gc(observe);
+});
 
-bench('retained objects', function* () {
+bench('retained objects', { gc: observe }, function* () {
   const history = Array.from({ length: 128 });
   let cursor = 0;
   yield () => {
@@ -29,9 +29,9 @@ bench('retained objects', function* () {
     history[cursor++ % history.length] = values;
     return values;
   };
-}).gc(observe);
+});
 
-bench('forced major GC', () => {
+bench('forced major GC', { gc: observe }, () => {
   gc();
   return 1;
-}).gc(observe);
+});

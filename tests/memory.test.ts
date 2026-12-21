@@ -86,8 +86,8 @@ describe('memory diagnostics', () => {
         function* () {
           setups++;
           const first: number = yield {
-            0: async () => ++parameters,
-            bench: async (parameter: number) => {
+            input: async () => ++parameters,
+            step: async ({ input: parameter }: { input: number }) => {
               expect(seen.has(parameter)).toBe(false);
               seen.add(parameter);
               calls++;
@@ -140,11 +140,11 @@ describe('memory diagnostics', () => {
             clock += 100;
             bytes += 128;
           },
-          0: () => {
+          input: () => {
             expect(phase).toBe('prepared');
             return 16;
           },
-          bench: async (amount: number) => {
+          step: async ({ input: amount }: { input: number }) => {
             expect(phase).toBe('prepared');
             phase = 'ran';
             calls++;

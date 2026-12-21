@@ -51,7 +51,7 @@ function resolvedIntervals({ frames, traces }: FrameProfile) {
 /** Apply the same timing contract to new runs and saved comparisons. */
 export function frameMetricIssue(loop: FrameProfile['loop'], metric: FrameProfile['metric']) {
   if (loop === 'uncapped' && (metric === 'stutter' || metric === 'gpu'))
-    return `.metric('${metric}') requires live frames. Use 'work' or 'interval' for uncapped CPU steps.`;
+    return `Metric '${metric}' requires live frames. Use 'work' or 'interval' for uncapped CPU steps.`;
 }
 
 export function frameObservations(profile: FrameProfile) {

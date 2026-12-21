@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { bench, group, runTrialAt } from '../src/bench/main.ts';
+import { bench, group } from '../src/index.ts';
+import { runTrialAt } from '../src/bench/main.ts';
 
 const fast = { min_cpu_time: 1, min_samples: 12 } as const;
 
@@ -14,7 +15,7 @@ describe('runTrialAt', () => {
     let groupedRan = 0;
 
     bench('plain', () => plainRan++);
-    void group('a group', () => {
+    group('a group', () => {
       bench('grouped first', () => 1);
       bench('grouped second', () => groupedRan++);
     });

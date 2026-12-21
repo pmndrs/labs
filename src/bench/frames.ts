@@ -3,7 +3,7 @@ import {
   measurementSchema,
   collectMeasurements,
   planSteps,
-  stepState,
+  type InputContext,
   type StepOptions,
   type StepState,
   type StepResult,
@@ -23,7 +23,7 @@ import { samplingShift } from './lib/warmup.ts';
 import type { BlockPlan, MeasureOptions, Stats } from './types.ts';
 import { argumentDigest } from './lib/snapshot.ts';
 
-export interface FrameOptions<Input = undefined> extends StepOptions<Input> {
+export interface FrameOptions extends StepOptions {
   hz?: number | 'uncapped';
   stepHz?: number;
 }
@@ -36,8 +36,11 @@ export interface Frame<Input = unknown> extends Sample<Input> {
 
 type Counters = Row | void;
 type Step<Input> = (frame: Frame<Input>) => Counters;
-type Scene<Input> =
-  Step<Input> | { step: Step<Input>; gl: WebGL2RenderingContext } | GpuPass<Frame<Input>, Counters>;
+type Scene<Input = unknown> =
+  | Step<Input>
+  | ({ input?: (context: InputContext) => Input } & (
+      { step: Step<Input>; gl?: WebGL2RenderingContext } | GpuPass<Frame<Input>, Counters>
+    ));
 export type FrameBench<Input = unknown> = (
   state: StepState
 ) =>
@@ -82,14 +85,13 @@ export function replayMismatch(a: FrameProfile, b: FrameProfile) {
   return fields.find((key) => key !== 'traces' && JSON.stringify(a[key]) !== JSON.stringify(b[key]));
 }
 
-export async function planFrames<Input>(
-  options: FrameOptions<Input>,
+export async function planFrames(
+  options: FrameOptions,
   { frameHz, args }: Pick<BlockPlan, 'frameHz'> & Pick<MeasureOptions, 'args'>
 ) {
   const { hz: target, metric = target === 'uncapped' ? 'work' : 'stutter' } = options;
-  const state = stepState(options.seed);
   if (target !== 'uncapped' && options.stepHz !== undefined)
-    throw new TypeError("stepHz requires .hz('uncapped')");
+    throw new TypeError("stepHz requires hz: 'uncapped'");
   const rate = target === 'uncapped' ? options.stepHz : target;
   if (rate !== undefined && (!Number.isFinite(rate) || rate <= 0 || 1000 / rate > 2147483647))
     throw new RangeError('Expected a positive finite frame rate');
@@ -99,38 +101,30 @@ export async function planFrames<Input>(
   const loop = target === 'uncapped' ? 'uncapped' : browser ? 'raf' : 'paced';
   const issue = frameMetricIssue(loop, metric);
   if (issue) throw new TypeError(issue);
-  const { steps, samples: frames, warmup, inputs } = planSteps(options);
+  const plan = planSteps(options);
   const native = loop === 'raf' && target === undefined;
   const idleHz = target === 'uncapped' ? undefined : await calibrateFrameRate(browser, target);
   const hz = rate ?? (native ? (frameHz ?? Math.max(1, Math.round(idleHz!))) : 60);
-  const delta = 1000 / hz;
+  const { samples: frames, warmup, state } = plan;
   const profile: FrameProfile = { loop, frames, warmup, hz, seed: state.seed, metric, traces: [] };
   if (native) profile.native = true;
   if (bound) profile.args = bound;
-  if (inputs) profile.inputs = inputs;
   if (browser) profile.viewport = [innerWidth, innerHeight, devicePixelRatio];
-  const timeline = steps.map(({ index, input }) => ({
-    index,
-    input,
-    frame: index,
-    time: index * delta,
-    delta,
-  }));
-  return { profile, steps: timeline, idleHz, state };
+  return { profile, idleHz, plan };
 }
 
 export function rejectUncappedGpu(): never {
   throw new TypeError(
-    "Uncapped runs require a synchronous CPU step. Remove .hz('uncapped') to run a GPU scene."
+    "Uncapped runs require a synchronous CPU step. Remove hz: 'uncapped' to run a GPU scene."
   );
 }
 
-async function prepareScene<Input>(
-  scene: Scene<Input>,
+async function prepareScene(
+  scene: Scene,
   profile: FrameProfile,
   gpu: ReturnType<typeof gpuScope>
 ): Promise<{
-  step(frame: Frame<Input>, index: number): Counters;
+  step(frame: Frame, index: number): Counters;
   checkSize?(frame: number): void;
   begin?(): void;
   end?(): void;
@@ -138,13 +132,14 @@ async function prepareScene<Input>(
   dispose?(): void;
 }> {
   if (typeof scene === 'function') return { step: scene };
+  if ('step' in scene && !scene.gl) return { step: scene.step };
   if (profile.loop === 'uncapped') rejectUncappedGpu();
   function recordSize(frame: number, width: number, height: number) {
     const sizes = (profile.renderSizes ??= []);
     const last = sizes.at(-1);
     if (!last || last[1] !== width || last[2] !== height) sizes.push([frame, width, height]);
   }
-  if ('gl' in scene) {
+  if ('step' in scene && scene.gl) {
     const { gl } = scene;
     const info = gl.getExtension('WEBGL_debug_renderer_info');
     profile.renderer = gl.getParameter(info?.UNMASKED_RENDERER_WEBGL ?? gl.RENDERER);
@@ -180,14 +175,27 @@ async function prepareScene<Input>(
   };
 }
 
-export async function captureFrames<Input>(
-  { profile, steps, idleHz }: Awaited<ReturnType<typeof planFrames<Input>>>,
-  scene: Scene<Input>,
+export async function captureFrames(
+  { profile, idleHz, plan }: Awaited<ReturnType<typeof planFrames>>,
+  scene: Scene,
   options: MeasureOptions,
   gpu: ReturnType<typeof gpuScope>,
   resume: Resume
 ): Promise<Stats> {
-  const { frames, warmup } = profile;
+  const { frames, warmup, hz } = profile;
+  const { steps: samples, inputs } = plan.prepare(
+    typeof scene === 'function' ? undefined : scene.input
+  );
+  if (inputs) profile.inputs = inputs;
+  const delta = 1000 / hz;
+  const steps = samples.map(({ index, progress, input }) => ({
+    index,
+    progress,
+    input,
+    frame: index,
+    time: index * delta,
+    delta,
+  }));
   const measurements = collectMeasurements(frames, warmup);
   const now = options.now ?? runtimeNow;
   const observer = options.sample_gc ? await GcObservation.create() : undefined;
