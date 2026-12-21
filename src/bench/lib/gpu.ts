@@ -1,7 +1,7 @@
 /// <reference types="@webgpu/types" />
 
 import type { Frame, FrameProfile } from '../frames.ts';
-import type { Row } from '../measurements.ts';
+import { assertSynchronous, type Row } from '../measurements.ts';
 import { gpuAdapter, timerExtension } from '../requirements.ts';
 import { now } from './runtime.ts';
 
@@ -87,7 +87,7 @@ export interface TimedPass {
   finish(): Promise<void>;
 }
 
-type Encode<T = void> = (encoder: GPUCommandEncoder, timestamps: GPUComputePassTimestampWrites) => T;
+type Encode = (encoder: GPUCommandEncoder, timestamps: GPUComputePassTimestampWrites) => Row | void;
 
 /** Reuse the query pair in submission order. A replay reads every interval in one mapping. */
 function timestampBuffer(device: GPUDevice, count: number) {
@@ -102,9 +102,10 @@ function timestampBuffer(device: GPUDevice, count: number) {
   });
   const timestamps = { querySet: query, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 };
   return {
-    submit<T>(encode: Encode<T>, index = 0) {
+    submit(encode: Encode, index = 0) {
       const encoder = device.createCommandEncoder();
       const result = encode(encoder, timestamps);
+      assertSynchronous(result);
       encoder.resolveQuerySet(query, 0, 2, resolve, 0);
       encoder.copyBufferToBuffer(resolve, 0, read, index * 16, 16);
       device.queue.submit([encoder.finish()]);
@@ -216,15 +217,15 @@ export function meterAllocations(device: GPUDevice): { bytes(): number; stop(): 
   };
 }
 
-export type GpuPass<Context = void, Result = void> =
+export type GpuPass<Context = unknown> =
   | {
       readonly kind: 'webgpu.compute';
-      readonly run: (pass: GPUComputePassEncoder, context: Context) => Result;
+      readonly run: (pass: GPUComputePassEncoder, context: Context) => Row | void;
     }
   | {
       readonly kind: 'webgpu.render';
       readonly target: GPURenderPassDescriptor | ((context: Context) => GPURenderPassDescriptor);
-      readonly run: (pass: GPURenderPassEncoder, context: Context) => Result;
+      readonly run: (pass: GPURenderPassEncoder, context: Context) => Row | void;
     };
 
 export interface WebGLFrame<Input = unknown> {
@@ -233,7 +234,7 @@ export interface WebGLFrame<Input = unknown> {
   readonly run: (frame: Frame<Input>) => Row | void;
 }
 
-export type NativeFrame<Input = unknown> = WebGLFrame<Input> | GpuPass<Frame<Input>, Row | void>;
+export type NativeFrame<Input = unknown> = WebGLFrame<Input> | GpuPass<Frame<Input>>;
 
 /** Time a frame on the WebGL 2 context that submits its draws. */
 export function webgl<Input>(
@@ -245,41 +246,42 @@ export function webgl<Input>(
 
 export const webgpu = {
   /** Time one compute pass per submission. */
-  compute<Context, Result>(
-    dispatch: (pass: GPUComputePassEncoder, context: Context) => Result
-  ): GpuPass<Context, Result> {
+  compute<Context>(
+    dispatch: (pass: GPUComputePassEncoder, context: Context) => Row | void
+  ): GpuPass<Context> {
     return { kind: 'webgpu.compute', run: dispatch };
   },
 
   /** A descriptor factory can acquire a fresh canvas texture for each pass. */
-  render<Context, Result>(
+  render<Context>(
     target: GPURenderPassDescriptor | ((context: Context) => GPURenderPassDescriptor),
-    draw: (pass: GPURenderPassEncoder, context: Context) => Result
-  ): GpuPass<Context, Result> {
+    draw: (pass: GPURenderPassEncoder, context: Context) => Row | void
+  ): GpuPass<Context> {
     return { kind: 'webgpu.render', target, run: draw };
   },
 };
 
-function isGpuPass(step: NativeFrame | GpuPass) {
+function isGpuPass(step: NativeFrame | GpuPass<undefined>) {
   return step?.kind === 'webgpu.compute' || step?.kind === 'webgpu.render';
 }
 
 /** Issue the same timestamped pass for a continuous benchmark or one simulation step. */
-function encodePass<Input, Result>(
-  spec: GpuPass<Input, Result>,
+function encodePass<Context>(
+  spec: GpuPass<Context>,
   encoder: GPUCommandEncoder,
   timestampWrites: GPUComputePassTimestampWrites,
-  input: Input,
+  context: Context,
   onTarget?: (view: GPUTextureView | GPUTexture) => void
-): Result {
+): Row | void {
   if (spec.kind === 'webgpu.compute') {
     const pass = encoder.beginComputePass({ timestampWrites });
-    const result = spec.run(pass, input);
+    const result = spec.run(pass, context);
     pass.end();
     return result;
   }
   const { target } = spec;
-  const descriptor = typeof target === 'function' ? target(input) : target;
+  const descriptor = typeof target === 'function' ? target(context) : target;
+  assertSynchronous(descriptor);
   const passDescriptor = { ...descriptor, timestampWrites };
   if (onTarget) {
     const colors = passDescriptor.colorAttachments;
@@ -292,27 +294,27 @@ function encodePass<Input, Result>(
     if (view) onTarget(view);
   }
   const pass = encoder.beginRenderPass(passDescriptor);
-  const result = spec.run(pass, input);
+  const result = spec.run(pass, context);
   pass.end();
   return result;
 }
 
-export function gpuPass(device: GPUDevice, spec: GpuPass) {
+export function gpuPass(device: GPUDevice, spec: GpuPass<undefined>) {
   if (!isGpuPass(spec))
     throw new TypeError('Expected webgpu.compute(dispatch) or webgpu.render(target, draw)');
   return timedPass(device, (encoder, timestamps) => encodePass(spec, encoder, timestamps, undefined));
 }
 
 /** One submission per step. Warm-up reuses the first slot until sampling starts. */
-function recordPass<Input, Result>(
+function recordPass(
   device: GPUDevice,
-  spec: GpuPass<Input, Result>,
+  spec: GpuPass<Frame>,
   count: number,
   onTarget: (view: GPUTextureView | GPUTexture) => void
 ) {
   const buffer = timestampBuffer(device, count);
   return {
-    step(input: Input, index: number) {
+    step(input: Frame, index: number) {
       return buffer.submit(
         (encoder, timestamps) => encodePass(spec, encoder, timestamps, input, onTarget),
         Math.max(0, index)

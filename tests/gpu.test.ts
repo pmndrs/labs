@@ -270,21 +270,27 @@ describe('GPU benches', () => {
   );
 
   it.each(runtimes)(
-    'rejects unlabelled custom GPU timers in %s',
+    'rejects unlabelled timers and asynchronous GPU passes in %s',
     { timeout: 120_000 },
     (runtime, _, extra) => {
       const output = setup(
         runtime,
         { ...extra, blocks: 2 },
-        `import { bench } from '@pmndrs/labs';
+        `import { bench, webgpu } from '@pmndrs/labs';
         bench.gpu('custom', function* () {
           yield { time: async () => 100000 };
+        });
+        bench.gpu('async', function* () {
+          yield webgpu.compute(async () => {});
         });`
       );
       expect(output.status, output.stderr || output.error?.message).toBe(1);
-      expect(JSON.parse(output.stdout).benches[0].message).toContain(
-        'Yield a compute or render pass'
-      );
+      const [custom, asyncPass] = JSON.parse(output.stdout).benches;
+      expect(custom.message).toContain('Yield a compute or render pass');
+      expect(asyncPass).toMatchObject({
+        status: 'failed',
+        message: expect.stringContaining('must be synchronous'),
+      });
     }
   );
 

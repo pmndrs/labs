@@ -150,7 +150,7 @@ See the [inspect example](examples/inspect) for a complete suite.
 
 ### GPU
 
-Use `bench.gpu` to time WebGPU compute or render passes. The generator receives a device for setup and yields the pass to measure.
+Use `bench.gpu` to time WebGPU compute or render passes. The generator receives a device for setup. Pass callbacks run synchronously. Labs controls sampling for native passes.
 
 ```ts
 import { bench, webgpu } from '@pmndrs/labs'

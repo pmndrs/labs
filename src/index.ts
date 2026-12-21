@@ -7,20 +7,24 @@ import {
   group as _group,
   registerTrial,
 } from './bench/index.ts';
-import type { GeneratorBench, GpuGeneratorBench } from './bench/types.ts';
+import type { GeneratorBench, NativeGpuBench, ReportedGpuBench } from './bench/types.ts';
 
 export type { BenchOptions };
 export { webgl, webgpu, type WebGLFrame, type GpuPass } from './bench/lib/gpu.ts';
-export type GpuBenchOptions = CommonBenchOptions & StepOptions;
+export type NativeGpuOptions = CommonBenchOptions & { [K in keyof StepOptions]?: never };
+export type ReportedGpuOptions = CommonBenchOptions & StepOptions & { metric: string };
+export type GpuBenchOptions = NativeGpuOptions | ReportedGpuOptions;
 export type FrameBenchOptions = CommonBenchOptions & FrameOptions;
 export {
   ms,
   type Sample,
   type InputContext,
   type StepBench,
+  type StepState,
   type StepResult,
 } from './bench/measurements.ts';
-export type { GpuGeneratorBench as GpuBench } from './bench/types.ts';
+export type { GpuState, NativeGpuBench, ReportedGpuBench } from './bench/types.ts';
+export type GpuBench<Input = unknown> = NativeGpuBench | ReportedGpuBench<Input>;
 export type { Requirement } from './bench/requirements.ts';
 export type { Frame, FrameBench, FrameTrace, FrameProfile } from './bench/frames.ts';
 export { assert, AssertionError } from './assert.ts';
@@ -120,11 +124,12 @@ export function bench(name: string | Work, optionsOrFn?: BenchOptions | Work, fn
 }
 
 /** Yield a WebGPU pass for native timestamps or a step for renderer-reported measurements. */
-function gpu<Input = unknown>(name: string, fn: GpuGeneratorBench<Input>): Benchmark;
+function gpu(name: string, fn: NativeGpuBench): Benchmark;
+function gpu(name: string, options: NativeGpuOptions, fn: NativeGpuBench): Benchmark;
 function gpu<Input = unknown>(
   name: string,
-  options: GpuBenchOptions,
-  fn: GpuGeneratorBench<Input>
+  options: ReportedGpuOptions,
+  fn: ReportedGpuBench<Input>
 ): Benchmark;
 function gpu(name: string, options: GpuBenchOptions | Work, fn?: Work): Benchmark {
   return register('gpu', name, options, fn);

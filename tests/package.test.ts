@@ -19,12 +19,23 @@ it('emits declarations for reusable recipes without browser libraries in the con
     writeFileSync(
       join(cwd, 'consumer.mts'),
       `
-      import { bench, ms, webgl, webgpu, type Frame } from '@pmndrs/labs'
+      import { bench, ms, webgl, webgpu, type Frame, type FrameBench, type GpuBench, type GpuPass } from '@pmndrs/labs'
       export function clear(gl: WebGL2RenderingContext) {
         return webgl(gl, ({ input }: Frame<number>) => gl.clear(input))
       }
       export const dispatch = webgpu.compute(pass => pass.dispatchWorkgroups(1))
+      const shared: GpuPass = dispatch
+      export const native = function* ({ device }) { yield shared } satisfies GpuBench
+      export const replay = function* ({ gpu }) { yield shared } satisfies FrameBench
+      bench.gpu('native', { requires: ['webgpu'] }, native)
+      bench.frames('replay', replay)
+      // @ts-expect-error Labs controls sampling for native passes.
+      bench.gpu('native', { samples: 10 }, native)
+      // @ts-expect-error Pass encoding must finish synchronously.
+      webgpu.compute(async pass => pass.dispatchWorkgroups(1))
       declare const gl: WebGL2RenderingContext
+      // @ts-expect-error The WebGL context belongs to the recipe.
+      bench.frames('legacy', function* () { yield { gl, step: () => gl.clear(1) } })
       export const scene = bench.frames('clear', function* () {
         yield { input: () => 1, step: clear(gl) }
       })
@@ -46,8 +57,8 @@ it('emits declarations for reusable recipes without browser libraries in the con
         yield { input: ({ progress }) => progress, step: ({ input }) => ({ distance: input * 2 }) }
       })
       // @ts-expect-error Renderer measurements follow the same input contract.
-      bench.gpu<number>('missing input', function* () { yield { step: ({ input }) => ({ renderGpu: ms(input) }) } })
-      bench.gpu('render', { metric: 'renderGpu' }, function* () {
+      bench.gpu<number>('missing input', { metric: 'renderGpu' }, function* () { yield { step: ({ input }) => ({ renderGpu: ms(input) }) } })
+      bench.gpu('render', { metric: 'renderGpu', samples: 10 }, function* () {
         yield { input: ({ progress }) => progress, step: ({ input }) => ({ renderGpu: ms(1 + input * 2) }) }
       })
     `

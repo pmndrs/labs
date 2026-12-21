@@ -5,8 +5,7 @@ import {
   planSteps,
   type StepDefinition,
   type StepOptions,
-  type StepState,
-  type StepResult,
+  type StepGenerator,
   type Row,
   type Resume,
   type Measurements,
@@ -35,12 +34,10 @@ export interface Frame<Input = unknown> extends Sample<Input> {
 }
 
 type Step<Input> = ((frame: Frame<Input>) => Row | void) | NativeFrame<Input>;
-type Scene<Input> = StepDefinition<Input, Step<Input> | NativeFrame, Step<undefined>>;
-export type FrameBench<Input = unknown> = (
-  state: StepState
-) =>
-  | Generator<Scene<Input>, StepResult | void, void>
-  | AsyncGenerator<Scene<Input>, StepResult | void, void>;
+type Scene<Input> = StepDefinition<Input, Step<Input> | NativeFrame, Step<undefined>> & {
+  gl?: never;
+};
+export type FrameBench<Input = unknown> = StepGenerator<Scene<Input>>;
 
 export interface FrameTrace {
   measurements?: Measurements;
