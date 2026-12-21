@@ -410,6 +410,9 @@ function checkWorkload(
     if (mismatch) return skip('Frame replay differs ✦ ' + mismatch);
   } else if (base.argsDigest !== run.argsDigest) return skip('Benchmark arguments differ');
 
+  if (base.metric !== run.metric || base.reported !== run.reported)
+    return skip('Reported GPU workload or measurements differ');
+
   if (outputChanged(base, run, tolerance)) {
     return {
       kind: 'changed',
@@ -442,8 +445,6 @@ function compareTimings(
     return skip(`Benchmark runtime differs (${base.runtime} vs ${run.runtime})`);
   if (!base.frames && (!base.clock || !run.clock))
     return skip('Cannot verify the timing source ✦ record the benchmark again');
-  if (base.metric !== run.metric || base.reported !== run.reported)
-    return skip('Reported GPU measurements differ');
   if (base.clock !== run.clock) return skip('Cannot compare CPU and GPU timings');
   if (
     !!(base.gcStats && base.gcStats.source !== 'replay') !==

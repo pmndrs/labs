@@ -299,6 +299,12 @@ describe('agent output', () => {
       metric: 'renderGpu',
       verdict: 'slower',
     });
+
+    before.snapshot = 1;
+    after.snapshot = 2;
+    expect(compare(baseline, candidate, config).benches[0].kind).toBe('changed');
+    after.plan = { ...after.plan, reported: { metric: 'renderGpu', warmup: 5, inputs: 'new-path' } };
+    expect(compare(baseline, candidate, config).benches[0].kind).toBe('skipped');
   });
 
   it.each(
