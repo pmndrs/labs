@@ -242,7 +242,9 @@ bench
   .metric('renderGpu')
 ```
 
-A GPU step runs back to back. For paced frames use `.frames(180)` in place of `.samples(180)`. Both default to 60 warmup steps and 180 samples. Indices include warmup. Labs keeps one finite, nonnegative value per measured step. Choose a duration (`ms`, `us` or `ns`) for comparison. Reported timings stay separate from native GPU queries.
+GPU steps run back to back. For paced frames, use `bench.frames`, `await gpu` in setup and `.frames(180)`. Both default to 60 warmup steps and 180 samples.
+
+Indices include warmup. Keep timestamp IDs unique until readback. Report one finite, nonnegative value per measured step. Select a duration (`ms`, `us` or `ns`) for comparison.
 
 ## Guarantees
 

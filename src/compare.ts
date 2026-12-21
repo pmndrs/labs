@@ -131,6 +131,7 @@ export interface MetricChange {
 
 export interface EligibleBench extends TimeEstimate {
   kind: 'eligible';
+  metric?: string;
   key: BenchKey;
   baselineP50: number;
   candidateP50: number;
@@ -225,13 +226,8 @@ function trialRuns(trial: ComparableTrial): Array<IndexEntry & { name: string }>
         : (stats?.frames?.args ??
           (parameterized || Object.keys(args ?? {}).length ? null : undefined)),
     frames: stats?.frames,
-    reported:
-      stats?.plan?.reported &&
-      JSON.stringify([
-        stats.plan.reported,
-        stats.plan.samples,
-        measurementSchema(stats.measurements),
-      ]),
+    metric: stats?.plan?.reported?.metric,
+    reported: measurementSchema(stats?.measurements, stats?.plan),
     varyingOutput: stats?.varyingOutput,
     snapshotVariants: stats?.snapshotVariants,
     warnings: samplingWarnings(stats, true).map((warning) => warning.message),
@@ -278,6 +274,7 @@ interface IndexEntry {
   argsDigest?: string | null;
   frames?: FrameProfile;
   reported?: string;
+  metric?: string;
   p99: number;
   samples: number[];
   clock?: 'cpu' | 'gpu';
@@ -445,7 +442,8 @@ function compareTimings(
     return skip(`Benchmark runtime differs (${base.runtime} vs ${run.runtime})`);
   if (!base.frames && (!base.clock || !run.clock))
     return skip('Cannot verify the timing source ✦ record the benchmark again');
-  if (base.reported !== run.reported) return skip('Reported GPU measurements differ');
+  if (base.metric !== run.metric || base.reported !== run.reported)
+    return skip('Reported GPU measurements differ');
   if (base.clock !== run.clock) return skip('Cannot compare CPU and GPU timings');
   if (
     !!(base.gcStats && base.gcStats.source !== 'replay') !==
@@ -493,6 +491,7 @@ function compareTimings(
     base.heapSource === run.heapSource ? metricChange(base.heapP50, run.heapP50) : undefined;
   return {
     kind: 'eligible',
+    ...(run.metric ? { metric: run.metric } : {}),
     key,
     baselineP50: baselineMedian,
     candidateP50: candidateMedian,
@@ -846,6 +845,7 @@ export function printCompareReport(result: CompareResult, config: LabsConfig): v
           ` ${neutral ? DIM : WHITE}${formatCI(bench.ciLow, bench.ciHigh).padStart(CI_COL)}${RESET}`
       );
 
+      if (bench.metric) console.log('    reported ' + bench.metric);
       for (const warning of bench.warnings ?? []) console.log(`    ${YELLOW}⚠ ${warning}${RESET}`);
       const dist = renderDistributions(bench.baselineSamples, bench.candidateSamples, TIME_COL);
       const resolutionMark = hasLimitedResolution

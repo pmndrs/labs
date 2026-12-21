@@ -169,6 +169,7 @@ export function compareJson(result: CompareResult) {
       if (bench.kind === 'eligible') {
         return {
           ...key,
+          ...(bench.metric ? { metric: bench.metric } : {}),
           verdict: bench.verdict,
           ...(bench.warnings ? { warnings: bench.warnings } : {}),
           change: bench.hl,

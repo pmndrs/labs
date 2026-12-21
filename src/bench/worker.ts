@@ -388,8 +388,8 @@ function mergeCase(parts: CaseBlock[]): Run {
     if (block.stats.kind !== run.stats?.kind || block.stats.argsDigest !== run.stats.argsDigest)
       return { ...run, stats: undefined, error: new Error('Benchmark case changed between blocks') };
     if (
-      measurementSchema(block.stats.measurements) !== measurementSchema(run.stats.measurements) ||
-      JSON.stringify(block.stats.plan?.reported) !== JSON.stringify(run.stats.plan?.reported)
+      measurementSchema(block.stats.measurements, block.stats.plan) !==
+      measurementSchema(run.stats.measurements, run.stats.plan)
     )
       return {
         ...run,

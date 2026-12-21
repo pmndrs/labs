@@ -282,6 +282,7 @@ function detailLines(
     for (const line of wrapText(text, width)) canvas.put(y++, 0, line, color);
   };
   note(title, BOLD);
+  if (bench.kind === 'eligible' && bench.metric) note('reported ' + bench.metric);
   if (bench.kind === 'frames') {
     const metric = frameMetricLabel(bench.baseline);
     const runs = bench.baseline.traces.length;
@@ -525,9 +526,11 @@ export function renderCompareView(
       const metric =
         bench.kind === 'frames'
           ? frameMetricLabel(bench.baseline, true)
-          : bench.kind === 'eligible' || bench.kind === 'changed'
-            ? 'p50'
-            : '—';
+          : bench.kind === 'eligible' && bench.metric
+            ? bench.metric
+            : bench.kind === 'eligible' || bench.kind === 'changed'
+              ? 'p50'
+              : '—';
       times.unshift(metric);
     }
     const ink = active && color === GRAY ? WHITE : color;

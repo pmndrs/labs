@@ -289,6 +289,16 @@ describe('agent output', () => {
       verdict: 'slower',
       warnings: [expect.stringContaining('GPU calibration changed')],
     });
+
+    after.plan = { ...after.plan, reported: { metric: 'renderGpu', warmup: 5 } };
+    after.measurements = { renderGpu: { unit: 'ns', values: after.samples } };
+    expect(compareJson(compare(baseline, candidate, config)).benches[0].verdict).toBe('skipped');
+    before.plan = after.plan;
+    before.measurements = { renderGpu: { unit: 'ns', values: before.samples } };
+    expect(compareJson(compare(baseline, candidate, config)).benches[0]).toMatchObject({
+      metric: 'renderGpu',
+      verdict: 'slower',
+    });
   });
 
   it.each(

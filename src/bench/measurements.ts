@@ -1,25 +1,26 @@
 import { summarizeSorted } from '../stats.ts';
+import type { BlockPlan } from './types.ts';
 
 export interface Sample {
   readonly index: number;
-  record(this: void, name: string, unit: string, value: number): void;
+  record: (name: string, unit: string, value: number) => void;
 }
 
 export interface Replay<T extends Sample = Sample> {
-  record(this: void, name: string, unit: string, read: (sample: T) => number): void;
+  record: (name: string, unit: string, read: (sample: T) => number) => void;
 }
 
 export type Measurements = Record<string, { unit: string; values: number[] }>;
 
-export function measurementSchema(data?: Measurements) {
-  return (
-    data &&
-    JSON.stringify(
-      Object.keys(data)
-        .sort()
-        .map((name) => [name, data[name].unit])
-    )
-  );
+export const nativeFrameMetrics = ['stutter', 'interval', 'work', 'gpu'];
+
+/** Compare the meaning of the columns independently of their recording order. */
+export function measurementSchema(data?: Measurements, plan?: BlockPlan) {
+  if (!data) return;
+  const units = Object.keys(data)
+    .sort()
+    .map((name) => [name, data[name].unit]);
+  return JSON.stringify([plan?.reported?.metric, plan?.reported?.warmup, plan?.samples, units]);
 }
 
 export function mergeMeasurements(blocks: Measurements[]) {
@@ -62,45 +63,33 @@ export function recording<T extends Sample>(
 ) {
   if (!Number.isSafeInteger(count) || count < 1 || !Number.isSafeInteger(warmup) || warmup < 0)
     throw new RangeError('Expected a positive sample count and non-negative warmup count');
-  const columns = new Map<string, { unit: string; values: number[] }>();
+  const columns = new Map<string, { unit: string; values: Float64Array; next: number }>();
+  function record(index: number, name: string, unit: string, value: number) {
+    if (index < warmup) return;
+    let column = columns.get(name);
+    if (!column) {
+      const reserved = ['intervalMs', 'workMs', 'gpuMs', 'drawCalls', 'memoryBytes'];
+      if (
+        typeof name !== 'string' ||
+        !/^[a-zA-Z][\w.-]*$/.test(name) ||
+        name in Object.prototype ||
+        nativeFrameMetrics.includes(name) ||
+        reserved.includes(name)
+      )
+        throw new TypeError('Invalid or reserved measurement name: ' + name);
+      if (typeof unit !== 'string' || !/^[^\s\p{Cc}]+$/u.test(unit))
+        throw new TypeError('Invalid unit for ' + name);
+      column = { unit, values: new Float64Array(count), next: warmup };
+      columns.set(name, column);
+    }
+    if (unit !== column.unit) throw new TypeError('Measurement unit changed for ' + name);
+    if (!Number.isFinite(value) || value < 0) throw new RangeError('Invalid measurement for ' + name);
+    if (column.next !== index) throw new Error('Record ' + name + ' once per measured sample');
+    column.values[index - warmup] = value;
+    column.next++;
+  }
   const steps = Array.from({ length: count + warmup }, (_, index) =>
-    make({
-      index,
-      record(name, unit, value) {
-        const i = index - warmup;
-        if (i < 0) return;
-        let column = columns.get(name);
-        if (!column) {
-          if (
-            typeof name !== 'string' ||
-            !/^[a-zA-Z][\w.-]*$/.test(name) ||
-            name in Object.prototype ||
-            [
-              'gpu',
-              'work',
-              'interval',
-              'stutter',
-              'gpuMs',
-              'workMs',
-              'intervalMs',
-              'drawCalls',
-              'memoryBytes',
-            ].includes(name)
-          )
-            throw new TypeError('Invalid or reserved measurement name: ' + name);
-          if (typeof unit !== 'string' || !/^\S+$/.test(unit))
-            throw new TypeError('Invalid unit for ' + name);
-          column = { unit, values: [] };
-          columns.set(name, column);
-        }
-        if (unit !== column.unit) throw new TypeError('Measurement unit changed for ' + name);
-        if (!Number.isFinite(value) || value < 0)
-          throw new RangeError('Invalid measurement for ' + name);
-        if (column.values.length !== i)
-          throw new Error('Record ' + name + ' once per measured sample');
-        column.values.push(value);
-      },
-    })
+    make({ index, record: (name, unit, value) => record(index, name, unit, value) })
   );
   const replay: Replay<T> = {
     record(name, unit, read) {
@@ -115,7 +104,7 @@ export function recording<T extends Sample>(
     replay,
     finish(this: void, metric?: string) {
       for (const [name, column] of columns) {
-        if (column.values.length !== count)
+        if (column.next !== count + warmup)
           throw new Error('Record ' + name + ' once per measured sample');
       }
       if (metric !== undefined) {
@@ -123,7 +112,13 @@ export function recording<T extends Sample>(
         if (!column) throw new TypeError('Missing measurement for ' + metric);
         if (!milliseconds(column.unit)) throw new TypeError('Expected ms, us or ns for ' + metric);
       }
-      return columns.size ? Object.fromEntries(columns) : undefined;
+      if (!columns.size) return;
+      return Object.fromEntries(
+        Array.from(columns, ([name, { unit, values }]) => [
+          name,
+          { unit, values: Array.from(values) },
+        ])
+      );
     },
   };
 }

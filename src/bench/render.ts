@@ -135,10 +135,6 @@ export function renderReport(
           continue;
         }
         const compact = trial.compact;
-        if (r.stats!.measurements) {
-          for (const line of measurementLines(summarizeMeasurements(r.stats!.measurements)))
-            print('  ' + line);
-        }
         const unit = r.stats!.measurements ? '/sample' : r.stats!.kind === 'gpu' ? '/pass' : '/iter';
         const optimized_out = isLikelyOptimizedOut(r.stats!, trial.gcMode, ctx.noop);
         optimized_out_warning = optimized_out_warning || optimized_out;
@@ -510,6 +506,10 @@ export function renderReport(
               print(l);
             }
           }
+        }
+        if (r.stats!.measurements) {
+          for (const line of measurementLines(summarizeMeasurements(r.stats!.measurements)))
+            print('  ' + line);
         }
         const warning = samplingWarning(r.stats)?.message;
         if (warning)

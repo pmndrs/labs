@@ -38,7 +38,7 @@ export function framePeaks(profile: FrameProfile, metric: string, width: number)
     const values =
       metric === 'intervalMs' || metric === 'workMs' || metric === 'gpuMs'
         ? trace[metric]
-        : trace.measurements?.[metric].values;
+        : trace.measurements?.[metric]?.values;
     values?.forEach((v, i) => {
       const column = Math.floor((i * bins.length) / profile.frames);
       bins[column] = Math.max(bins[column], v);

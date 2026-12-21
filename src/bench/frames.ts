@@ -1,4 +1,5 @@
 import {
+  nativeFrameMetrics,
   measurementSchema,
   recording,
   type Measurements,
@@ -260,7 +261,7 @@ export async function captureFrames<Input>(
     profile.traces.push(trace);
     const snapshot = await resume(replay);
     const { metric } = profile;
-    const data = finish(['interval', 'work', 'stutter', 'gpu'].includes(metric) ? undefined : metric);
+    const data = finish(nativeFrameMetrics.includes(metric) ? undefined : metric);
     if (data) trace.measurements = data;
     const observed =
       data?.[metric]?.values ??
