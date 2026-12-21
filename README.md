@@ -153,17 +153,15 @@ See the [inspect example](examples/inspect) for a complete suite.
 Use `bench.gpu` to time WebGPU compute or render passes. The generator receives a device for setup and yields the pass to measure.
 
 ```ts
-import { bench } from '@pmndrs/labs'
+import { bench, webgpu } from '@pmndrs/labs'
 
 bench.gpu('blur', function* ({ device }) {
   const { pipeline, bind } = build(device)
-  yield {
-    compute: (pass) => {
-      pass.setPipeline(pipeline)
-      pass.setBindGroup(0, bind)
-      pass.dispatchWorkgroups(4096)
-    },
-  }
+  yield webgpu.compute((pass) => {
+    pass.setPipeline(pipeline)
+    pass.setBindGroup(0, bind)
+    pass.dispatchWorkgroups(4096)
+  })
 })
 ```
 
@@ -181,17 +179,16 @@ Use `bench.frames` to replay the same inputs and spot stutters. This WebGL 2 exa
 
 ```ts
 // flight.bench.ts
-import { bench } from '@pmndrs/labs'
+import { bench, webgl } from '@pmndrs/labs'
 
 bench.frames<number>('flight', { metric: 'gpu' }, function* ({ random }) {
   const scene = createScene(random)
   yield {
-    gl: scene.gl,
     input: ({ progress }) => Math.sin(progress * Math.PI * 2),
-    step({ time, input }) {
+    step: webgl(scene.gl, ({ time, input }) => {
       scene.moveCamera(input)
       scene.render(time)
-    },
+    }),
   }
   return { snapshot: scene.positions() }
 })
@@ -216,7 +213,7 @@ Live results show FPS, frame time percentiles, long frames, and stutter. The gra
 - **Comparison** supports median CPU time (`work`) and average step or frame time (`interval`). Live runs also support `stutter` and median GPU time (`gpu`). The default is `stutter` for live runs and `work` for uncapped runs.
 - **In compare**, use ↑↓ to select a benchmark and ←→ to cycle through its verdicts. Each metric is tested separately. JSON and CI use the configured metric.
 - **Simulation** benchmarks yield a synchronous step. Each step can return `drawCalls` and `memoryBytes`.
-- **WebGPU** uses `await gpu` in setup and the same passes as `bench.gpu`. Pass callbacks receive the frame as their second argument. Use `render(frame)` for a fresh canvas view.
+- **WebGPU** uses `await gpu` in setup and the same passes as `bench.gpu`. Pass callbacks receive the frame as their second argument. Pass a descriptor or a function of the frame to `webgpu.render(target, draw)`.
 
 </details>
 

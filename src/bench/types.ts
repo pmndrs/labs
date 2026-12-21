@@ -236,12 +236,13 @@ export interface GpuState extends StepState {
   device: GPUDevice;
 }
 /** A compute or render pass timed by WebGPU timestamp queries. */
-export type GpuYield = import('./lib/gpu.ts').GpuPass<void, void>;
+type Pass = import('./lib/gpu.ts').GpuPass<void, void>;
+type GpuYield<Input> = StepYield<Input> | Pass | { step: Pass; input?: never };
 export type GpuGeneratorBench<Input = unknown> = (
   state: GpuState
 ) =>
-  | Generator<GpuYield | StepYield<Input>, StepResult | void, void>
-  | AsyncGenerator<GpuYield | StepYield<Input>, StepResult | void, void>;
+  | Generator<GpuYield<Input>, StepResult | void, void>
+  | AsyncGenerator<GpuYield<Input>, StepResult | void, void>;
 
 export interface MeasureOptions {
   $frames?: import('./frames.ts').FrameOptions;

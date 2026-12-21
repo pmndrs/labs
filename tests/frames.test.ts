@@ -2,7 +2,7 @@ import { PassThrough } from 'node:stream';
 import type { ReadStream, WriteStream } from 'node:tty';
 import { stripVTControlCharacters } from 'node:util';
 import { describe, it, expect, expectTypeOf, vi } from 'vitest';
-import { bench, ms, defineConfig, type FrameProfile, type StepBench } from '../src/index.ts';
+import { bench, ms, webgl, webgpu, defineConfig, type FrameProfile, type StepBench } from '../src/index.ts';
 import { compare, comparisonExitCode } from '../src/compare.ts';
 import { compareJson, runJson } from '../src/cli/json.ts';
 import { comparisonSummary, renderCompareView } from '../src/cli/compare-view.ts';
@@ -297,7 +297,7 @@ describe('frame replay', () => {
   it('rejects uncapped GPU scenes before warmup and still tears down the scene', async () => {
     const step = vi.fn();
     const dispose = vi.fn();
-    for (const scene of [{ gl: {} as WebGL2RenderingContext, step }, { compute: step }]) {
+    for (const scene of [webgl({} as WebGL2RenderingContext, step), webgpu.compute(step)]) {
       const trial = bench.frames('render', { hz: 'uncapped' }, function* () {
         try {
           yield scene;

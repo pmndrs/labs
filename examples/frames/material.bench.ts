@@ -1,4 +1,4 @@
-import { bench } from '../../src/index.ts';
+import { bench, webgl } from '../../src/index.ts';
 
 function compile(gl: WebGL2RenderingContext, type: number, source: string) {
   const shader = gl.createShader(type)!;
@@ -50,16 +50,15 @@ bench.frames<[number, number]>('ripple', { metric: 'gpu' }, function* () {
   const center = gl.getUniformLocation(program, 'center');
   try {
     yield {
-      gl,
       input({ index }) {
         const angle = (index * Math.PI) / 90;
         return [0.5 + 0.25 * Math.cos(angle), 0.5 + 0.25 * Math.sin(angle)];
       },
-      step({ input }) {
+      step: webgl(gl, ({ input }) => {
         gl.uniform2f(center, input[0], input[1]);
         gl.drawArrays(gl.TRIANGLES, 0, 3);
         return { drawCalls: 1 };
-      },
+      }),
     };
   } finally {
     gl.deleteShader(vertex);

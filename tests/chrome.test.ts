@@ -166,7 +166,7 @@ describe('Chrome benchmarks', () => {
     'records one animation replay with warmup and the last frame in quick mode',
     { timeout: 60_000 },
     () => {
-      setup(`import { bench } from '@pmndrs/labs';
+      setup(`import { bench, webgl } from '@pmndrs/labs';
         bench.frames('scene', { warmup: 2, samples: 5 }, function* () {
           const gl = document.createElement('canvas').getContext('webgl2');
           let position = 0;
@@ -178,7 +178,7 @@ describe('Chrome benchmarks', () => {
             }
             return { memoryBytes: position };
           }
-          yield { gl, input: ({index}) => index + 1, step };
+          yield { input: ({index}) => index + 1, step: gl ? webgl(gl, step) : step };
           return { snapshot: position };
         });
         bench.frames('uncapped', { hz: 'uncapped', warmup: 0, samples: 4 }, function*(){

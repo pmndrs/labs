@@ -30,11 +30,11 @@ export interface StepResult {
 }
 
 export type Step<Input> = (sample: Sample<Input>) => Row | void;
-export type StepYield<Input> =
-  | Step<Input>
+export type StepYield<Input, Work = Step<Input>> =
+  | Work
   | {
       input?: (context: InputContext) => Input;
-      step: Step<Input>;
+      step: Work;
     };
 export interface StepState extends BenchState {
   seed: number;

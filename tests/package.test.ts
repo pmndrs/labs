@@ -19,7 +19,14 @@ it('type checks benchmarks without browser libraries in the consumer config', as
     writeFileSync(
       join(cwd, 'cpu.mts'),
       `
-      import { bench, ms } from '@pmndrs/labs'
+      import { bench, ms, webgl, webgpu } from '@pmndrs/labs'
+      declare const gl: WebGL2RenderingContext
+      bench.frames('clear', function* () {
+        yield { input: () => 1, step: webgl(gl, ({ input }) => gl.clear(input)) }
+      })
+      bench.frames('dispatch', function* () {
+        yield { input: () => 1, step: webgpu.compute((pass, { input }) => pass.dispatchWorkgroups(input)) }
+      })
       bench('add', () => 1 + 2)
       bench('pop', { batch: true }, function* () {
         yield { input: () => [1], step: ({ input }) => input.pop() }

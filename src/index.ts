@@ -10,6 +10,7 @@ import {
 import type { GeneratorBench, GpuGeneratorBench } from './bench/types.ts';
 
 export type { BenchOptions };
+export { webgl, webgpu } from './bench/lib/gpu.ts';
 export type GpuBenchOptions = CommonBenchOptions & StepOptions;
 export type FrameBenchOptions = CommonBenchOptions & FrameOptions;
 export {

@@ -217,22 +217,20 @@ async function benchGenerator(gen: (...args: any[]) => any, opts: any = {}): Pro
           : 'Custom timers are unsupported. Yield the function to measure.'
       );
     if (device && meter) {
-      if (!n.done && (typeof work === 'function' || typeof work?.step === 'function')) {
+      if (n.done) throw new TypeError('Expected a GPU step');
+      const step = work?.step ?? work;
+      if (typeof step === 'function') {
         meter.stop();
         return await reportedGpu(work, plan, samplingOptions(opts), resume);
       }
       if (
+        work?.input !== undefined ||
         ['samples', 'warmup', 'seed', 'metric'].some((key) => opts.$gpuOptions?.[key] !== undefined)
       )
         throw new TypeError('Yield a step to configure reported GPU measurements');
-      if (
-        n.done ||
-        !(typeof work?.compute === 'function' || (work?.render && typeof work.draw === 'function'))
-      )
-        throw new TypeError('expected a GPU bench to yield { compute } or { render, draw }');
 
       const resident = meter.bytes();
-      const pass = gpuPass(device, work);
+      const pass = gpuPass(device, step);
       const harness = meter.bytes() - resident;
       let stats: Stats;
       try {
