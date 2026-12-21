@@ -3,7 +3,7 @@ import {
   measurementSchema,
   collectMeasurements,
   planSteps,
-  type StepYield,
+  type StepDefinition,
   type StepOptions,
   type StepState,
   type StepResult,
@@ -34,9 +34,8 @@ export interface Frame<Input = unknown> extends Sample<Input> {
   readonly delta: number;
 }
 
-type Scene<Input = unknown> = StepYield<Input,
-  ((frame: Frame<Input>) => Row | void) | NativeFrame<Input>
->;
+type Step<Input> = ((frame: Frame<Input>) => Row | void) | NativeFrame;
+type Scene<Input = unknown> = Step<Input> | StepDefinition<Input, Step<Input> | NativeFrame<Input>>;
 export type FrameBench<Input = unknown> = (
   state: StepState
 ) =>
@@ -125,9 +124,8 @@ export async function captureFrames(
   const { frames, warmup, hz } = profile;
   if (scene && typeof scene === 'object' && 'gl' in scene)
     throw new TypeError('Wrap the frame step with webgl(gl, draw) to measure WebGL');
-  const { input, step } = scene && typeof scene === 'object' && 'step' in scene
-    ? scene
-    : { step: scene, input: undefined };
+  const { input, step } =
+    scene && typeof scene === 'object' && 'step' in scene ? scene : { step: scene, input: undefined };
   if (typeof step !== 'function' && profile.loop === 'uncapped') rejectUncappedGpu();
   const { steps: samples, inputs } = plan.prepare(input);
   if (inputs) profile.inputs = inputs;
@@ -144,9 +142,8 @@ export async function captureFrames(
   const now = options.now ?? runtimeNow;
   const observer = options.sample_gc ? await GcObservation.create() : undefined;
   const observation = new GcScope(observer);
-  const prepared: PreparedFrame = typeof step === 'function'
-    ? { step }
-    : await prepareGpuFrame(step, profile, gpu);
+  const prepared: PreparedFrame =
+    typeof step === 'function' ? { step } : await prepareGpuFrame(step, profile, gpu);
   const starts = new Float64Array(frames + 1);
   const work = new Float64Array(frames);
   const trace: FrameTrace = { intervalMs: [], workMs: [] };

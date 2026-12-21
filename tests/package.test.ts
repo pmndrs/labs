@@ -21,11 +21,14 @@ it('type checks benchmarks without browser libraries in the consumer config', as
       `
       import { bench, ms, webgl, webgpu } from '@pmndrs/labs'
       declare const gl: WebGL2RenderingContext
-      bench.frames('clear', function* () {
+      bench.frames<number>('clear', function* () {
         yield { input: () => 1, step: webgl(gl, ({ input }) => gl.clear(input)) }
       })
-      bench.frames('dispatch', function* () {
+      bench.frames<number>('dispatch', function* () {
         yield { input: () => 1, step: webgpu.compute((pass, { input }) => pass.dispatchWorkgroups(input)) }
+      })
+      bench.frames('draw', function* () {
+        yield webgpu.render(() => ({ colorAttachments: [] }), (pass, { frame }) => pass.draw(frame))
       })
       bench('add', () => 1 + 2)
       bench('pop', { batch: true }, function* () {

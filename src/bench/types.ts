@@ -236,8 +236,8 @@ export interface GpuState extends StepState {
   device: GPUDevice;
 }
 /** A compute or render pass timed by WebGPU timestamp queries. */
-type Pass = import('./lib/gpu.ts').GpuPass<void, void>;
-type GpuYield<Input> = StepYield<Input> | Pass | { step: Pass; input?: never };
+type NativePass = import('./lib/gpu.ts').GpuPass<void, void>;
+type GpuYield<Input> = StepYield<Input> | NativePass | { step: NativePass; input?: never };
 export type GpuGeneratorBench<Input = unknown> = (
   state: GpuState
 ) =>

@@ -2,7 +2,15 @@ import { PassThrough } from 'node:stream';
 import type { ReadStream, WriteStream } from 'node:tty';
 import { stripVTControlCharacters } from 'node:util';
 import { describe, it, expect, expectTypeOf, vi } from 'vitest';
-import { bench, ms, webgl, webgpu, defineConfig, type FrameProfile, type StepBench } from '../src/index.ts';
+import {
+  bench,
+  ms,
+  webgl,
+  webgpu,
+  defineConfig,
+  type FrameProfile,
+  type StepBench,
+} from '../src/index.ts';
 import { compare, comparisonExitCode } from '../src/compare.ts';
 import { compareJson, runJson } from '../src/cli/json.ts';
 import { comparisonSummary, renderCompareView } from '../src/cli/compare-view.ts';

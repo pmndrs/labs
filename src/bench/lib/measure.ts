@@ -223,11 +223,12 @@ async function benchGenerator(gen: (...args: any[]) => any, opts: any = {}): Pro
         meter.stop();
         return await reportedGpu(work, plan, samplingOptions(opts), resume);
       }
+      if (work?.input !== undefined)
+        throw new TypeError('Use bench.frames to supply an input to each WebGPU pass');
       if (
-        work?.input !== undefined ||
         ['samples', 'warmup', 'seed', 'metric'].some((key) => opts.$gpuOptions?.[key] !== undefined)
       )
-        throw new TypeError('Yield a step to configure reported GPU measurements');
+        throw new TypeError('Yield a function to configure reported GPU measurements');
 
       const resident = meter.bytes();
       const pass = gpuPass(device, step);

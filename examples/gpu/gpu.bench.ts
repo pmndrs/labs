@@ -97,9 +97,12 @@ group('triangle', () => {
       usage: GPUTextureUsage.RENDER_ATTACHMENT,
     });
     const view = target.createView();
-    yield webgpu.render({ colorAttachments: [{ view, loadOp: 'clear', storeOp: 'store' }] }, (pass) => {
-      pass.setPipeline(pipeline);
-      pass.draw(3);
-    });
+    yield webgpu.render(
+      { colorAttachments: [{ view, loadOp: 'clear', storeOp: 'store' }] },
+      (pass) => {
+        pass.setPipeline(pipeline);
+        pass.draw(3);
+      }
+    );
   });
 });

@@ -229,7 +229,7 @@ export type GpuPass<Input, Result> = { [native]: Pass<Input, Result> };
 type WebGLFrame<Input> = {
   [native]: { gl: WebGL2RenderingContext; draw: (frame: Frame<Input>) => Row | void };
 };
-export type NativeFrame<Input> = WebGLFrame<Input> | GpuPass<Frame<Input>, Row | void>;
+export type NativeFrame<Input = unknown> = WebGLFrame<Input> | GpuPass<Frame<Input>, Row | void>;
 
 /** Time a frame on the WebGL 2 context that submits its draws. */
 export function webgl<Input>(
@@ -338,11 +338,14 @@ export async function probeGpuRate(device: GPUDevice): Promise<number> {
     layout: pipeline.getBindGroupLayout(0),
     entries: [{ binding: 0, resource: { buffer } }],
   });
-  const pass = gpuPass(device, webgpu.compute((pass) => {
-    pass.setPipeline(pipeline);
-    pass.setBindGroup(0, bind);
-    pass.dispatchWorkgroups(4096);
-  }));
+  const pass = gpuPass(
+    device,
+    webgpu.compute((pass) => {
+      pass.setPipeline(pipeline);
+      pass.setBindGroup(0, bind);
+      pass.dispatchWorkgroups(4096);
+    })
+  );
   const times: number[] = [];
   for (let i = 0; i < 64; i++) times.push(await pass.sample());
   const settled = times.slice(32).sort((a, b) => a - b);
@@ -395,12 +398,13 @@ export interface PreparedFrame {
 
 /** Open timers once, after the generator has prepared the scene. */
 export async function prepareGpuFrame(
-  step: NativeFrame<unknown>,
+  step: NativeFrame,
   profile: FrameProfile,
   gpu: ReturnType<typeof gpuScope>
 ): Promise<PreparedFrame> {
   const scene = step?.[native];
-  if (!scene) throw new TypeError('Expected a frame step, webgl(), webgpu.compute() or webgpu.render()');
+  if (!scene)
+    throw new TypeError('Expected a frame step, webgl(), webgpu.compute() or webgpu.render()');
   function recordSize(frame: number, width: number, height: number) {
     const sizes = (profile.renderSizes ??= []);
     const last = sizes.at(-1);

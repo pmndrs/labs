@@ -30,12 +30,11 @@ export interface StepResult {
 }
 
 export type Step<Input> = (sample: Sample<Input>) => Row | void;
-export type StepYield<Input, Work = Step<Input>> =
-  | Work
-  | {
-      input?: (context: InputContext) => Input;
-      step: Work;
-    };
+export interface StepDefinition<Input, Work> {
+  input?: (context: InputContext) => Input;
+  step: Work;
+}
+export type StepYield<Input> = Step<Input> | StepDefinition<Input, Step<Input>>;
 export interface StepState extends BenchState {
   seed: number;
   random: () => number;
