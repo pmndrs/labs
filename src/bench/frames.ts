@@ -34,8 +34,8 @@ export interface Frame<Input = unknown> extends Sample<Input> {
   readonly delta: number;
 }
 
-type Step<Input> = ((frame: Frame<Input>) => Row | void) | NativeFrame;
-type Scene<Input = unknown> = Step<Input> | StepDefinition<Input, Step<Input> | NativeFrame<Input>>;
+type Step<Input> = ((frame: Frame<Input>) => Row | void) | NativeFrame<Input>;
+type Scene<Input> = StepDefinition<Input, Step<Input> | NativeFrame, Step<undefined>>;
 export type FrameBench<Input = unknown> = (
   state: StepState
 ) =>
@@ -116,7 +116,7 @@ export function rejectUncappedGpu(): never {
 
 export async function captureFrames(
   { profile, idleHz, plan }: Awaited<ReturnType<typeof planFrames>>,
-  scene: Scene,
+  scene: StepDefinition<unknown, Step<unknown>>,
   options: MeasureOptions,
   gpu: ReturnType<typeof gpuScope>,
   resume: Resume

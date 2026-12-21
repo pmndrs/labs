@@ -216,19 +216,23 @@ export function meterAllocations(device: GPUDevice): { bytes(): number; stop(): 
   };
 }
 
-type Pass<Input, Result> =
-  | { compute: (pass: GPUComputePassEncoder, input: Input) => Result }
+export type GpuPass<Context = void, Result = void> =
   | {
-      render: GPURenderPassDescriptor | ((input: Input) => GPURenderPassDescriptor);
-      draw: (pass: GPURenderPassEncoder, input: Input) => Result;
+      readonly kind: 'webgpu.compute';
+      readonly run: (pass: GPUComputePassEncoder, context: Context) => Result;
+    }
+  | {
+      readonly kind: 'webgpu.render';
+      readonly target: GPURenderPassDescriptor | ((context: Context) => GPURenderPassDescriptor);
+      readonly run: (pass: GPURenderPassEncoder, context: Context) => Result;
     };
 
-const native = Symbol('native step');
+export interface WebGLFrame<Input = unknown> {
+  readonly kind: 'webgl';
+  readonly context: WebGL2RenderingContext;
+  readonly run: (frame: Frame<Input>) => Row | void;
+}
 
-export type GpuPass<Input, Result> = { [native]: Pass<Input, Result> };
-type WebGLFrame<Input> = {
-  [native]: { gl: WebGL2RenderingContext; draw: (frame: Frame<Input>) => Row | void };
-};
 export type NativeFrame<Input = unknown> = WebGLFrame<Input> | GpuPass<Frame<Input>, Row | void>;
 
 /** Time a frame on the WebGL 2 context that submits its draws. */
@@ -236,62 +240,65 @@ export function webgl<Input>(
   gl: WebGL2RenderingContext,
   draw: (frame: Frame<Input>) => Row | void
 ): WebGLFrame<Input> {
-  return { [native]: { gl, draw } };
+  return { kind: 'webgl', context: gl, run: draw };
 }
 
 export const webgpu = {
   /** Time one compute pass per submission. */
-  compute<Input, Result>(
-    dispatch: (pass: GPUComputePassEncoder, input: Input) => Result
-  ): GpuPass<Input, Result> {
-    return { [native]: { compute: dispatch } };
+  compute<Context, Result>(
+    dispatch: (pass: GPUComputePassEncoder, context: Context) => Result
+  ): GpuPass<Context, Result> {
+    return { kind: 'webgpu.compute', run: dispatch };
   },
 
   /** A descriptor factory can acquire a fresh canvas texture for each pass. */
-  render<Input, Result>(
-    target: GPURenderPassDescriptor | ((input: Input) => GPURenderPassDescriptor),
-    draw: (pass: GPURenderPassEncoder, input: Input) => Result
-  ): GpuPass<Input, Result> {
-    return { [native]: { render: target, draw } };
+  render<Context, Result>(
+    target: GPURenderPassDescriptor | ((context: Context) => GPURenderPassDescriptor),
+    draw: (pass: GPURenderPassEncoder, context: Context) => Result
+  ): GpuPass<Context, Result> {
+    return { kind: 'webgpu.render', target, run: draw };
   },
 };
 
+function isGpuPass(step: NativeFrame | GpuPass) {
+  return step?.kind === 'webgpu.compute' || step?.kind === 'webgpu.render';
+}
+
 /** Issue the same timestamped pass for a continuous benchmark or one simulation step. */
 function encodePass<Input, Result>(
-  spec: Pass<Input, Result>,
+  spec: GpuPass<Input, Result>,
   encoder: GPUCommandEncoder,
   timestampWrites: GPUComputePassTimestampWrites,
   input: Input,
   onTarget?: (view: GPUTextureView | GPUTexture) => void
 ): Result {
-  if ('compute' in spec) {
+  if (spec.kind === 'webgpu.compute') {
     const pass = encoder.beginComputePass({ timestampWrites });
-    const result = spec.compute(pass, input);
+    const result = spec.run(pass, input);
     pass.end();
     return result;
   }
-  const { render } = spec;
-  const descriptor = typeof render === 'function' ? render(input) : render;
+  const { target } = spec;
+  const descriptor = typeof target === 'function' ? target(input) : target;
   const passDescriptor = { ...descriptor, timestampWrites };
   if (onTarget) {
     const colors = passDescriptor.colorAttachments;
     if (!Array.isArray(colors))
       passDescriptor.colorAttachments = Array.from<GPURenderPassColorAttachment | null>(colors);
     // All attachments in a valid pass share the same render extent.
-    const target =
+    const view =
       passDescriptor.colorAttachments.find(Boolean)?.view ??
       passDescriptor.depthStencilAttachment?.view;
-    if (target) onTarget(target);
+    if (view) onTarget(view);
   }
   const pass = encoder.beginRenderPass(passDescriptor);
-  const result = spec.draw(pass, input);
+  const result = spec.run(pass, input);
   pass.end();
   return result;
 }
 
-export function gpuPass(device: GPUDevice, step: GpuPass<void, void>) {
-  const spec = step?.[native];
-  if (!spec || 'gl' in spec)
+export function gpuPass(device: GPUDevice, spec: GpuPass) {
+  if (!isGpuPass(spec))
     throw new TypeError('Expected webgpu.compute(dispatch) or webgpu.render(target, draw)');
   return timedPass(device, (encoder, timestamps) => encodePass(spec, encoder, timestamps, undefined));
 }
@@ -299,7 +306,7 @@ export function gpuPass(device: GPUDevice, step: GpuPass<void, void>) {
 /** One submission per step. Warm-up reuses the first slot until sampling starts. */
 function recordPass<Input, Result>(
   device: GPUDevice,
-  spec: Pass<Input, Result>,
+  spec: GpuPass<Input, Result>,
   count: number,
   onTarget: (view: GPUTextureView | GPUTexture) => void
 ) {
@@ -402,21 +409,18 @@ export async function prepareGpuFrame(
   profile: FrameProfile,
   gpu: ReturnType<typeof gpuScope>
 ): Promise<PreparedFrame> {
-  const scene = step?.[native];
-  if (!scene)
-    throw new TypeError('Expected a frame step, webgl(), webgpu.compute() or webgpu.render()');
   function recordSize(frame: number, width: number, height: number) {
     const sizes = (profile.renderSizes ??= []);
     const last = sizes.at(-1);
     if (!last || last[1] !== width || last[2] !== height) sizes.push([frame, width, height]);
   }
-  if ('gl' in scene) {
-    const { gl } = scene;
+  if (step?.kind === 'webgl') {
+    const gl = step.context;
     const info = gl.getExtension('WEBGL_debug_renderer_info');
     profile.renderer = gl.getParameter(info?.UNMASKED_RENDERER_WEBGL ?? gl.RENDERER);
     const timer = webglTimer(gl, profile.metric === 'gpu');
     return {
-      step: scene.draw,
+      step: step.run,
       checkSize: (frame) => recordSize(frame, gl.drawingBufferWidth, gl.drawingBufferHeight),
       ...timer,
       async read() {
@@ -426,15 +430,17 @@ export async function prepareGpuFrame(
       },
     };
   }
+  if (!isGpuPass(step))
+    throw new TypeError('Expected a frame step, webgl(), webgpu.compute() or webgpu.render()');
   const device = await gpu.get();
   profile.renderer =
     'WebGPU ' +
     [device.adapterInfo?.vendor, device.adapterInfo?.architecture].filter(Boolean).join(' ');
   let target: GPUTextureView | GPUTexture;
-  const pass = recordPass(device, scene, profile.frames, (view) => {
+  const pass = recordPass(device, step, profile.frames, (view) => {
     target = view;
   });
-  if ('compute' in scene) return pass;
+  if (step.kind === 'webgpu.compute') return pass;
   return {
     ...pass,
     checkSize(frame) {

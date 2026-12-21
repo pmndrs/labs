@@ -3,7 +3,8 @@ import {
   milliseconds,
   collectMeasurements,
   planSteps,
-  type StepYield,
+  type Step,
+  type StepDefinition,
   type StepResult,
   type Resume,
 } from '../measurements.ts';
@@ -127,7 +128,7 @@ async function resumeGenerator(g: Generator | AsyncGenerator, first?: unknown, s
 
 /** A renderer owns submission and resolves its timestamps after the last sample. */
 async function reportedGpu(
-  work: StepYield<unknown>,
+  work: StepDefinition<unknown, Step<unknown>>,
   plan: ReturnType<typeof planSteps>,
   options: MeasureOptions,
   resume: Resume
